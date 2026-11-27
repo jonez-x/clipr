@@ -1,0 +1,238 @@
+import { Button, ListView } from "std-widgets.slint";
+
+export struct ClipItem {
+    title: string,
+    meta: string,
+    thumb: image,
+    path: string,
+}
+
+// Graphit-Rampe: Farbe kommt nur aus den Vorschaubildern und dem Aufnahme-Punkt.
+global Theme {
+    out property <color> page: #141415;
+    out property <color> card: #19191b;
+    out property <color> raised: #232325;
+    out property <color> hairline: #ededed14;
+    out property <color> text: #ededed;
+    out property <color> text-2: #a1a1a6;
+    out property <color> muted: #85858b;
+    out property <color> rec: #e5484d;
+    out property <string> mono: "Cascadia Mono";
+}
+
+component RecDot inherits Rectangle {
+    in property <bool> live;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: live ? Theme.rec : Theme.muted;
+    animate background { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+}
+
+component ClipRow inherits Rectangle {
+    in property <ClipItem> item;
+    callback play();
+    callback copy();
+    callback reveal();
+    callback remove();
+
+    height: 96px;
+    border-radius: 12px;
+    background: touch.has-hover ? Theme.card : transparent;
+    animate background { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.play(); }
+    }
+
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 16px;
+
+        Rectangle {
+            width: 128px;
+            height: 72px;
+            border-radius: 8px;
+            clip: true;
+            background: Theme.raised;
+            Image {
+                source: root.item.thumb;
+                width: parent.width;
+                height: parent.height;
+                image-fit: cover;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.item.title;
+                font-size: 15px;
+                font-weight: 500;
+                color: Theme.text;
+            }
+            Text {
+                text: root.item.meta;
+                font-size: 12px;
+                font-family: Theme.mono;
+                color: Theme.muted;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Kopieren"; clicked => { root.copy(); } }
+                Button { text: "Im Ordner"; clicked => { root.reveal(); } }
+                Button { text: "Löschen"; clicked => { root.remove(); } }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "autoclip";
+    icon: @image-url("rec.png");
+    preferred-width: 880px;
+    preferred-height: 600px;
+    min-width: 640px;
+    min-height: 420px;
+    background: Theme.page;
+    default-font-family: "Segoe UI Variable Text";
+
+    in property <[ClipItem]> clips;
+    in property <bool> recording;
+    in property <string> status: "Wartet auf ein League-Spiel";
+    in property <string> notice;
+
+    callback play(string);
+    callback copy(string);
+    callback reveal(string);
+    callback remove(string);
+    callback open-folder();
+
+    VerticalLayout {
+        HorizontalLayout {
+            height: 56px;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 16px;
+
+            Text {
+                text: "autoclip";
+                font-size: 16px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    RecDot { live: root.recording; }
+                }
+                Text {
+                    text: root.status;
+                    font-size: 13px;
+                    color: Theme.text-2;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button { text: "Ordner öffnen"; clicked => { root.open-folder(); } }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.hairline; }
+
+        VerticalLayout {
+            padding: 24px;
+            padding-bottom: 12px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+                Text {
+                    text: "Clips";
+                    vertical-alignment: center;
+                    font-size: 20px;
+                    font-weight: 500;
+                    color: Theme.text;
+                }
+                Text {
+                    text: root.clips.length > 0 ? root.clips.length : "";
+                    font-size: 12px;
+                    font-family: Theme.mono;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.notice;
+                    horizontal-stretch: 1;
+                    horizontal-alignment: right;
+                    font-size: 13px;
+                    color: Theme.text-2;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.clips.length == 0: VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                Text {
+                    text: "Noch keine Clips";
+                    font-size: 15px;
+                    font-weight: 500;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Starte ein League-Spiel. Kills, Multikills, Aces und Siege landen automatisch hier.";
+                    font-size: 13px;
+                    color: Theme.text-2;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.clips.length > 0: ListView {
+                for clip in root.clips: ClipRow {
+                    item: clip;
+                    play => { root.play(clip.path); }
+                    copy => { root.copy(clip.path); }
+                    reveal => { root.reveal(clip.path); }
+                    remove => { root.remove(clip.path); }
+                }
+            }
+        }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <bool> recording;
+    icon: recording ? @image-url("rec.png") : @image-url("idle.png");
+    tooltip: recording ? "autoclip · Aufnahme läuft" : "autoclip · wartet auf ein Spiel";
+
+    callback show-window();
+    callback quit();
+    clicked => { root.show-window(); }
+
+    Menu {
+        MenuItem {
+            title: "Clips anzeigen";
+            activated => { root.show-window(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Beenden";
+            activated => { root.quit(); }
+        }
+    }
+}

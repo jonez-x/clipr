@@ -1,0 +1,20 @@
+[package]
+name = "autoclip"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "image-default-formats", "accessibility", "system-tray"] }
+ureq = { version = "3.5.2", default-features = false, features = ["json", "native-tls"] }
+wasapi = "0.27"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"
+
+[build-dependencies]
+slint-build = "1.19"
