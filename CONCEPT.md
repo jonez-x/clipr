@@ -42,7 +42,9 @@ Das MVP lässt FFmpeg die schwere Arbeit machen, statt Capture und Encoder selbs
 - **Highlights:** Polling von `/liveclientdata/allgamedata` jede Sekunde, nahe Events werden zu einem Clip zusammengefasst (15 s vorher, 5 s nachher)
 - **Clip:** passende Segmente per FFmpeg-Concat ohne Re-Encode → `Videos\Thorium\<Datum>_<Highlight>.mp4`
 
-- **UI:** Slint mit Software-Renderer (fluent-dark), Tray-Icon (rot = Aufnahme), Clip-Liste mit Vorschaubild; Abspielen im Standardplayer, Kopieren als Datei in die Zwischenablage (für Discord), Im Ordner zeigen, Löschen in den Papierkorb. Ca. 26 MB RAM mit offenem Fenster.
+- **Spielprotokoll:** pro Match ein JSON in `Videos\Thorium\games\` (Champion, Ergebnis, Spieldauer, jedes Highlight mit Spielzeit, Clip und Position im Clip)
+- **UI:** Slint mit Software-Renderer (fluent-dark), Tray-Icon (rot = Aufnahme). Links die Spiele, rechts eingebauter Player, Spielverlauf-Zeitleiste mit einem Punkt pro Highlight und die Highlight-Liste (Kopieren als Datei für Discord, Im Ordner zeigen, Löschen in den Papierkorb). Ca. 30 MB RAM mit offenem Fenster.
+- **Player (`src/player.rs`):** FFmpeg dekodiert auf max. 1280 px Breite in RGBA-Frames für die UI, der Ton läuft per WASAPI und gibt den Takt vor. Spulen und Pause starten FFmpeg an der neuen Stelle neu. Läuft nur, solange das Fenster offen ist.
 
 Bewusst noch nicht drin: Autostart mit Windows, Mikrofon, AMD/Intel-Encoder, Spielfenster statt Monitor, eigene Einstellungen.
 Später ersetzbar durch den RAM-Ringpuffer mit WGC + Media Foundation, falls FFmpeg als Abhängigkeit stört.

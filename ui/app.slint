@@ -1,14 +1,21 @@
-import { Button, ListView } from "std-widgets.slint";
+import { Button, ListView, Slider } from "std-widgets.slint";
 
-export struct ClipItem {
+export struct GameItem {
     title: string,
     meta: string,
-    thumb: image,
-    path: string,
 }
 
-// Graphit-Rampe: Farbe kommt nur aus den Vorschaubildern und dem Aufnahme-Punkt.
+export struct EventItem {
+    time: string,   // Spielzeit, z. B. 12:34
+    label: string,  // Kill, Doublekill, Dragon …
+    path: string,   // Clip-Datei
+    offset: float,  // Sekunden ab Clip-Beginn
+    pos: float,     // 0…1 auf der Spiel-Zeitleiste
+}
+
+// Graphit-Rampe: Farbe kommt nur aus dem Spielbild und dem Aufnahme-Punkt.
 global Theme {
+    out property <color> deep: #0f0f10;
     out property <color> page: #141415;
     out property <color> card: #19191b;
     out property <color> raised: #232325;
@@ -18,6 +25,7 @@ global Theme {
     out property <color> muted: #85858b;
     out property <color> rec: #e5484d;
     out property <string> mono: "Cascadia Mono";
+    out property <duration> quick: 150ms;
 }
 
 component RecDot inherits Rectangle {
@@ -26,61 +34,86 @@ component RecDot inherits Rectangle {
     height: 8px;
     border-radius: 4px;
     background: live ? Theme.rec : Theme.muted;
-    animate background { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 }
 
-component ClipRow inherits Rectangle {
-    in property <ClipItem> item;
-    callback play();
+component GameRow inherits Rectangle {
+    in property <GameItem> game;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 56px;
+    border-radius: 8px;
+    background: selected ? Theme.raised : touch.has-hover ? Theme.card : transparent;
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    accessible-role: list-item;
+    accessible-label: game.title;
+    accessible-item-selected: selected;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: game.title;
+            font-size: 14px;
+            font-weight: 500;
+            color: Theme.text;
+            overflow: elide;
+        }
+        Text {
+            text: game.meta;
+            font-size: 12px;
+            font-family: Theme.mono;
+            color: Theme.muted;
+            overflow: elide;
+        }
+    }
+}
+
+component EventRow inherits Rectangle {
+    in property <EventItem> event;
+    in property <bool> selected;
+    in property <bool> show-time;
+    callback clicked();
     callback copy();
     callback reveal();
     callback remove();
 
-    height: 96px;
-    border-radius: 12px;
-    background: touch.has-hover ? Theme.card : transparent;
-    animate background { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    height: 48px;
+    border-radius: 8px;
+    background: selected ? Theme.raised : touch.has-hover ? Theme.card : transparent;
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.play(); }
+        clicked => { root.clicked(); }
     }
-
     HorizontalLayout {
-        padding: 12px;
+        padding-left: 12px;
+        padding-right: 8px;
         spacing: 16px;
-
-        Rectangle {
-            width: 128px;
-            height: 72px;
-            border-radius: 8px;
-            clip: true;
-            background: Theme.raised;
-            Image {
-                source: root.item.thumb;
-                width: parent.width;
-                height: parent.height;
-                image-fit: cover;
-            }
+        if show-time: Text {
+            width: 48px;
+            text: event.time;
+            font-size: 13px;
+            font-family: Theme.mono;
+            color: Theme.text-2;
+            vertical-alignment: center;
         }
-
-        VerticalLayout {
-            alignment: center;
-            spacing: 4px;
-            Text {
-                text: root.item.title;
-                font-size: 15px;
-                font-weight: 500;
-                color: Theme.text;
-            }
-            Text {
-                text: root.item.meta;
-                font-size: 12px;
-                font-family: Theme.mono;
-                color: Theme.muted;
-            }
+        Text {
+            text: event.label;
+            font-size: 14px;
+            font-weight: 500;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
         }
-
         VerticalLayout {
             alignment: center;
             HorizontalLayout {
@@ -93,34 +126,111 @@ component ClipRow inherits Rectangle {
     }
 }
 
+// Spielverlauf: eine Linie über die ganze Spieldauer, ein Punkt pro Highlight.
+component Timeline inherits VerticalLayout {
+    in property <[EventItem]> events;
+    in property <int> selected;
+    in property <string> length;
+    callback picked(int);
+
+    spacing: 4px;
+    Rectangle {
+        height: 32px;
+        Rectangle {
+            y: parent.height / 2 - 1px;
+            height: 2px;
+            border-radius: 1px;
+            background: Theme.raised;
+        }
+        for e[i] in events: Rectangle {
+            property <bool> active: i == root.selected || dot.has-hover;
+            x: e.pos * (parent.width - 12px);
+            y: parent.height / 2 - 6px;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            border-width: 2px;
+            border-color: Theme.page;
+            background: active ? Theme.text : Theme.muted;
+            animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            dot := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(i); }
+            }
+            if active: Text {
+                y: -16px;
+                x: (parent.width - self.width) / 2;
+                text: e.label + " · " + e.time;
+                font-size: 12px;
+                color: Theme.text;
+            }
+        }
+    }
+    HorizontalLayout {
+        Text { text: "0:00"; font-size: 12px; font-family: Theme.mono; color: Theme.muted; }
+        Text {
+            text: root.length;
+            font-size: 12px;
+            font-family: Theme.mono;
+            color: Theme.muted;
+            horizontal-alignment: right;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Thorium";
     icon: @image-url("rec.png");
-    preferred-width: 880px;
-    preferred-height: 600px;
-    min-width: 640px;
-    min-height: 420px;
+    preferred-width: 1200px;
+    preferred-height: 820px;
+    min-width: 900px;
+    min-height: 600px;
     background: Theme.page;
     default-font-family: "Segoe UI Variable Text";
 
-    in property <[ClipItem]> clips;
     in property <bool> recording;
     in property <string> status: "Wartet auf ein League-Spiel";
     in property <string> notice;
 
-    callback play(string);
+    in property <[GameItem]> games;
+    in-out property <int> selected-game: 0;
+    in property <string> game-title;
+    in property <string> game-meta;
+    in property <bool> has-timeline;
+    in property <string> game-length;
+    in property <[EventItem]> events;
+    in-out property <int> selected-event: -1;
+
+    // Player
+    in property <image> frame;
+    in property <bool> playing;
+    in-out property <float> position;
+    in property <float> duration;
+    in property <[float]> clip-marks; // Highlights im Clip, 0…1
+
+    callback select-game(int);
+    callback select-event(int);
+    callback toggle-play();
+    callback seek(float);
     callback copy(string);
     callback reveal(string);
     callback remove(string);
     callback open-folder();
+    callback reload(); // Spiele neu einlesen, ausgelöst aus dem Aufnahme-Thread
+
+    pure function clock(t: float) -> string {
+        floor(t / 60) + ":" + (mod(floor(t), 60) < 10 ? "0" : "") + mod(floor(t), 60)
+    }
 
     VerticalLayout {
+        // Kopfzeile
         HorizontalLayout {
             height: 56px;
             padding-left: 24px;
             padding-right: 24px;
             spacing: 16px;
-
             Text {
                 text: "Thorium";
                 font-size: 16px;
@@ -148,67 +258,182 @@ export component AppWindow inherits Window {
                 Button { text: "Ordner öffnen"; clicked => { root.open-folder(); } }
             }
         }
-
         Rectangle { height: 1px; background: Theme.hairline; }
 
-        VerticalLayout {
-            padding: 24px;
-            padding-bottom: 12px;
-            spacing: 12px;
+        if root.games.length == 0: VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+            Text {
+                text: "Noch keine Clips";
+                font-size: 15px;
+                font-weight: 500;
+                color: Theme.text;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Starte ein League-Spiel. Kills, Multikills, Aces und Siege landen automatisch hier.";
+                font-size: 13px;
+                color: Theme.text-2;
+                horizontal-alignment: center;
+            }
+        }
 
-            HorizontalLayout {
-                height: 32px;
-                spacing: 8px;
-                Text {
-                    text: "Clips";
-                    vertical-alignment: center;
-                    font-size: 20px;
-                    font-weight: 500;
-                    color: Theme.text;
-                }
-                Text {
-                    text: root.clips.length > 0 ? root.clips.length : "";
-                    font-size: 12px;
-                    font-family: Theme.mono;
-                    color: Theme.muted;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.notice;
-                    horizontal-stretch: 1;
-                    horizontal-alignment: right;
-                    font-size: 13px;
-                    color: Theme.text-2;
-                    vertical-alignment: center;
+        if root.games.length > 0: HorizontalLayout {
+            // Spiele
+            Rectangle {
+                width: 264px;
+                background: Theme.deep;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    HorizontalLayout { padding-left: 12px; Text {
+                        text: "Spiele";
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Theme.text-2;
+                    } }
+                    ListView {
+                        for game[i] in root.games: VerticalLayout {
+                            padding-bottom: 2px;
+                            GameRow {
+                                game: game;
+                                selected: i == root.selected-game;
+                                clicked => { root.select-game(i); }
+                            }
+                        }
+                    }
                 }
             }
+            Rectangle { width: 1px; background: Theme.hairline; }
 
-            if root.clips.length == 0: VerticalLayout {
-                alignment: center;
-                spacing: 8px;
-                Text {
-                    text: "Noch keine Clips";
-                    font-size: 15px;
-                    font-weight: 500;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: "Starte ein League-Spiel. Kills, Multikills, Aces und Siege landen automatisch hier.";
-                    font-size: 13px;
-                    color: Theme.text-2;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-            }
+            // Spiel: Player, Spielverlauf, Highlights
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
 
-            if root.clips.length > 0: ListView {
-                for clip in root.clips: ClipRow {
-                    item: clip;
-                    play => { root.play(clip.path); }
-                    copy => { root.copy(clip.path); }
-                    reveal => { root.reveal(clip.path); }
-                    remove => { root.remove(clip.path); }
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 12px;
+                    Text {
+                        text: root.game-title;
+                        font-size: 20px;
+                        font-weight: 500;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.game-meta;
+                        font-size: 12px;
+                        font-family: Theme.mono;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.notice;
+                        font-size: 13px;
+                        color: Theme.text-2;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Player
+                Rectangle {
+                    vertical-stretch: 2;
+                    min-height: 200px;
+                    border-radius: 12px;
+                    clip: true;
+                    background: #000000;
+                    Image {
+                        source: root.frame;
+                        width: parent.width;
+                        height: parent.height;
+                        image-fit: contain;
+                    }
+                    if root.selected-event < 0: Text {
+                        text: "Wähle ein Highlight";
+                        font-size: 13px;
+                        color: Theme.muted;
+                    }
+                    TouchArea {
+                        clicked => { root.toggle-play(); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 12px;
+                    Button {
+                        width: 96px;
+                        text: root.playing ? "Pause" : "Abspielen";
+                        enabled: root.selected-event >= 0;
+                        clicked => { root.toggle-play(); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Slider {
+                            width: parent.width;
+                            height: parent.height;
+                            minimum: 0;
+                            maximum: max(root.duration, 0.1);
+                            value <=> root.position;
+                            enabled: root.selected-event >= 0;
+                            released(v) => { root.seek(v); }
+                        }
+                        // Highlight-Momente im Clip
+                        for m in root.clip-marks: Rectangle {
+                            x: 10px + m * (parent.width - 20px) - 1px;
+                            y: 2px;
+                            width: 2px;
+                            height: 6px;
+                            border-radius: 1px;
+                            background: Theme.text-2;
+                        }
+                    }
+                    Text {
+                        width: 96px;
+                        text: root.clock(root.position) + " / " + root.clock(root.duration);
+                        font-size: 12px;
+                        font-family: Theme.mono;
+                        color: Theme.text-2;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                }
+
+                // Spielverlauf
+                if root.has-timeline: VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 8px;
+                    Text {
+                        text: "Spielverlauf";
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Theme.text-2;
+                    }
+                    Timeline {
+                        events: root.events;
+                        selected: root.selected-event;
+                        length: root.game-length;
+                        picked(i) => { root.select-event(i); }
+                    }
+                }
+
+                // Highlights
+                ListView {
+                    vertical-stretch: 1;
+                    min-height: 120px;
+                    for e[i] in root.events: VerticalLayout {
+                        padding-bottom: 2px;
+                        EventRow {
+                            event: e;
+                            show-time: root.has-timeline;
+                            selected: i == root.selected-event;
+                            clicked => { root.select-event(i); }
+                            copy => { root.copy(e.path); }
+                            reveal => { root.reveal(e.path); }
+                            remove => { root.remove(e.path); }
+                        }
+                    }
                 }
             }
         }

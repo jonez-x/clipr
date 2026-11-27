@@ -7,7 +7,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
@@ -15,18 +15,25 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 slint::include_modules!();
 
-/// FFmpeg ohne aufpoppendes Konsolenfenster.
-fn ffmpeg() -> Command {
+mod player;
+
+/// Kommandozeilen-Tool (ffmpeg, ffprobe) ohne aufpoppendes Konsolenfenster.
+fn tool(name: &str) -> Command {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(name);
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+fn ffmpeg() -> Command {
+    tool("ffmpeg")
 }
 
 const API: &str = "https://127.0.0.1:2999/liveclientdata/allgamedata";
@@ -56,6 +63,7 @@ struct Player {
     riot_id_game_name: String,
     summoner_name: String,
     team: String,
+    champion_name: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -229,22 +237,24 @@ fn pump_audio(mut out: impl Write) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Segmente, die bis `start` oder später geschrieben wurden, in Aufnahme-Reihenfolge.
-fn segments_since(mut segs: Vec<(PathBuf, SystemTime)>, start: SystemTime) -> Vec<PathBuf> {
+fn segments_since(mut segs: Vec<(PathBuf, SystemTime)>, start: SystemTime) -> Vec<(PathBuf, SystemTime)> {
     segs.retain(|(_, modified)| *modified >= start);
     segs.sort_by_key(|(_, modified)| *modified);
-    segs.into_iter().map(|(p, _)| p).collect()
+    segs
 }
 
-fn save_clip(buffer: &Path, clips: &Path, start: SystemTime, label: &str) -> std::io::Result<PathBuf> {
+/// Speichert den Clip und liefert Pfad und Startzeitpunkt (für die Position der Events im Clip).
+fn save_clip(buffer: &Path, clips: &Path, start: SystemTime, label: &str) -> std::io::Result<(PathBuf, SystemTime)> {
     let segs = fs::read_dir(buffer)?
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|x| x == "ts"))
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
         .collect();
-    let list: String = segments_since(segs, start)
-        .iter()
-        .map(|p| format!("file '{}'\n", p.display()))
-        .collect();
+    let segs = segments_since(segs, start);
+    // Ein Segment wird beim Abschließen geschrieben: sein Inhalt beginnt eine Segmentlänge vorher.
+    let clip_start = segs.first().ok_or_else(|| std::io::Error::other("keine Aufnahme im Puffer"))?.1
+        - Duration::from_secs(SEGMENT_SECS.parse().unwrap_or(2));
+    let list: String = segs.iter().map(|(p, _)| format!("file '{}'\n", p.display())).collect();
     let list_file = buffer.join("clip.txt");
     fs::write(&list_file, list)?;
 
@@ -265,7 +275,101 @@ fn save_clip(buffer: &Path, clips: &Path, start: SystemTime, label: &str) -> std
         .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5"])
         .arg(out.with_extension("jpg"))
         .status();
-    Ok(out)
+    Ok((out, clip_start))
+}
+
+// --- Spielprotokoll: ein JSON pro Match, Grundlage für die Timeline ---
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+struct GameLog {
+    id: String, // Startzeit, z. B. 2026-11-27_21-03-10
+    champion: String,
+    result: String,
+    length: f64, // Spielzeit in Sekunden
+    events: Vec<LoggedEvent>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct LoggedEvent {
+    game_time: f64,
+    label: String,
+    clip: String, // Dateiname im Clip-Ordner
+    offset: f64,  // Sekunden ab Clip-Beginn
+}
+
+fn write_log(clips: &Path, log: &GameLog) {
+    let dir = clips.join("games");
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(json) = serde_json::to_vec_pretty(log) {
+        let _ = fs::write(dir.join(format!("{}.json", log.id)), json);
+    }
+}
+
+fn my_champion(game: &Game) -> String {
+    let me = &game.active_player;
+    game.all_players
+        .iter()
+        .find(|p| p.is(&me.riot_id) || p.is(&me.summoner_name))
+        .map(|p| p.champion_name.clone())
+        .unwrap_or_default()
+}
+
+/// 754.2 → "12:34"
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Alle Spiele, neueste zuerst. Clips ohne Spielprotokoll (z. B. aus älteren Versionen) landen in „Einzelne Clips“.
+fn load_games(clips: &Path) -> Vec<GameLog> {
+    let mut games: Vec<GameLog> = fs::read_dir(clips.join("games"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| serde_json::from_slice(&fs::read(e.ok()?.path()).ok()?).ok())
+        .collect();
+    for g in &mut games {
+        g.events.retain(|e| clips.join(&e.clip).exists()); // im Explorer gelöschte Clips ausblenden
+        g.events.sort_by(|a, b| a.game_time.total_cmp(&b.game_time));
+    }
+    games.retain(|g| !g.events.is_empty());
+    games.sort_by(|a, b| b.id.cmp(&a.id));
+
+    let known: std::collections::HashSet<&str> = games.iter().flat_map(|g| g.events.iter().map(|e| e.clip.as_str())).collect();
+    let mut loose: Vec<String> = fs::read_dir(clips)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".mp4") && !known.contains(n.as_str()))
+        .collect();
+    loose.sort_by(|a, b| b.cmp(a));
+    if !loose.is_empty() {
+        let events = loose
+            .into_iter()
+            .map(|clip| LoggedEvent { game_time: 0.0, label: describe(clip.trim_end_matches(".mp4")).0, clip, offset: 0.0 })
+            .collect();
+        games.push(GameLog { events, ..Default::default() });
+    }
+    games
+}
+
+fn game_title(g: &GameLog) -> String {
+    match (g.id.is_empty(), g.champion.is_empty(), g.result.is_empty()) {
+        (true, ..) => "Einzelne Clips".into(),
+        (_, true, true) => "League-Spiel".into(),
+        (_, true, false) => g.result.clone(),
+        (_, false, true) => g.champion.clone(),
+        _ => format!("{} · {}", g.champion, g.result),
+    }
+}
+
+fn game_meta(g: &GameLog) -> String {
+    let n = g.events.len();
+    let count = if n == 1 { "1 Highlight".to_string() } else { format!("{n} Highlights") };
+    if g.id.is_empty() {
+        return count;
+    }
+    let (_, when) = describe(&format!("{}_x", g.id));
+    format!("{when} · {} · {count}", clock(g.length))
 }
 
 /// `2026-11-27_21-30-05_Pentakill` → ("Pentakill", "27.11.2026 · 21:30")
@@ -278,29 +382,6 @@ fn describe(stem: &str) -> (String, String) {
         }
         _ => (stem.to_string(), String::new()),
     }
-}
-
-fn load_clips(dir: &Path) -> Vec<ClipItem> {
-    let mut files: Vec<PathBuf> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "mp4"))
-        .collect();
-    files.sort_by(|a, b| b.cmp(a)); // Dateiname beginnt mit Datum: neueste zuerst
-    files
-        .into_iter()
-        .map(|p| {
-            let (title, when) = describe(&p.file_stem().unwrap_or_default().to_string_lossy());
-            let mb = fs::metadata(&p).map_or(0.0, |m| m.len() as f64 / 1_048_576.0);
-            ClipItem {
-                title: title.into(),
-                meta: format!("{when} · {mb:.0} MB").into(),
-                thumb: slint::Image::load_from_path(&p.with_extension("jpg")).unwrap_or_default(),
-                path: p.to_string_lossy().as_ref().into(),
-            }
-        })
-        .collect()
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -386,6 +467,7 @@ struct Pending {
     first: Instant,
     deadline: Instant,
     label: String,
+    events: Vec<(SystemTime, f64, String)>, // Zeitpunkt, Spielzeit, Label
 }
 
 enum Update {
@@ -408,8 +490,19 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
     let mut recorder: Option<Child> = None;
     let mut watcher = Watcher::default();
     let mut pending: Option<Pending> = None;
-    let save = |p: Pending| match save_clip(&buffer, &clips, p.start, &p.label) {
-        Ok(_) => notify(Update::Saved(p.label)),
+    let mut log: Option<GameLog> = None;
+    let save = |log: &mut Option<GameLog>, p: Pending| match save_clip(&buffer, &clips, p.start, &p.label) {
+        Ok((path, clip_start)) => {
+            if let Some(log) = log.as_mut() {
+                let clip = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                for (at, game_time, label) in p.events {
+                    let offset = at.duration_since(clip_start).unwrap_or_default().as_secs_f64();
+                    log.events.push(LoggedEvent { game_time, label, clip: clip.clone(), offset });
+                }
+                write_log(&clips, log);
+            }
+            notify(Update::Saved(p.label));
+        }
         Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
     };
 
@@ -422,6 +515,7 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                         Ok(child) => {
                             recorder = Some(child);
                             watcher = Watcher::default();
+                            log = Some(GameLog { id: local_timestamp(), ..Default::default() });
                             notify(Update::Recording(true));
                         }
                         Err(e) => {
@@ -430,20 +524,37 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                         }
                     }
                 }
+                if let Some(log) = log.as_mut() {
+                    log.length = game.game_data.game_time;
+                    if log.champion.is_empty() {
+                        log.champion = my_champion(&game);
+                    }
+                    if let Some(end) = game.events.list.iter().find(|e| e.event_name == "GameEnd") {
+                        log.result = if end.result == "Win" { "Sieg" } else { "Niederlage" }.into();
+                    }
+                }
                 for (ago, label) in watcher.poll(&game) {
                     let now = Instant::now();
+                    let at = SystemTime::now() - ago;
+                    let event = (at, game.game_data.game_time - ago.as_secs_f64(), label.clone());
                     match &mut pending {
                         // Kill → Doublekill → Ace: ein Clip statt drei.
                         Some(p) if p.first.elapsed() < MAX_MERGE => {
                             p.deadline = now + POST_ROLL;
                             p.label = label;
+                            p.events.push(event);
                         }
                         _ => {
                             if let Some(p) = pending.take() {
-                                save(p);
+                                save(&mut log, p);
                             }
-                            let at = SystemTime::now() - ago;
-                            pending = Some(Pending { start: at - PRE_ROLL, first: now, deadline: now + POST_ROLL, label });
+                            pending = Some(Pending {
+                                start: at - PRE_ROLL,
+                                first: now,
+                                deadline: now + POST_ROLL,
+                                label,
+                                events: vec![event],
+                            });
                         }
                     }
                 }
@@ -451,16 +562,20 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
             Err(_) => {
                 if let Some(mut child) = recorder.take() {
                     if let Some(p) = pending.take() {
-                        save(p);
+                        save(&mut log, p);
                     }
                     let _ = child.kill();
                     let _ = child.wait();
+                    // Endstand (Länge, Ergebnis) festhalten, aber nur für Spiele mit Highlights.
+                    if let Some(l) = log.take().filter(|l| !l.events.is_empty()) {
+                        write_log(&clips, &l);
+                    }
                     notify(Update::Recording(false));
                 }
             }
         }
         if pending.as_ref().is_some_and(|p| Instant::now() >= p.deadline) {
-            save(pending.take().unwrap());
+            save(&mut log, pending.take().unwrap());
         }
         thread::sleep(Duration::from_secs(1));
     }
@@ -476,8 +591,155 @@ fn show_notice(window: &AppWindow, text: &str) {
     });
 }
 
-fn refresh(window: &AppWindow, clips: &Path) {
-    window.set_clips(Rc::new(slint::VecModel::from(load_clips(clips))).into());
+/// Zustand im UI-Thread: geladene Spiele und die laufende Wiedergabe.
+#[derive(Default)]
+struct State {
+    games: Vec<GameLog>,
+    clip: Option<(PathBuf, player::ClipInfo)>,
+    playback: Option<player::Playback>,
+}
+
+struct App {
+    window: slint::Weak<AppWindow>,
+    clips: PathBuf,
+    state: RefCell<State>,
+}
+
+impl App {
+    fn window(&self) -> AppWindow {
+        self.window.upgrade().expect("Fenster lebt so lange wie die App")
+    }
+
+    /// Spiele neu einlesen und die Auswahl möglichst behalten.
+    fn reload(self: &Rc<Self>) {
+        let games = load_games(&self.clips);
+        let w = self.window();
+        w.set_games(Rc::new(slint::VecModel::from(
+            games
+                .iter()
+                .map(|g| GameItem { title: game_title(g).into(), meta: describe(&format!("{}_x", g.id)).1.into() })
+                .collect::<Vec<_>>(),
+        )).into());
+        let keep = w.get_selected_game().clamp(0, games.len().saturating_sub(1) as i32);
+        self.state.borrow_mut().games = games;
+        self.select_game(keep, false);
+    }
+
+    fn select_game(self: &Rc<Self>, index: i32, reset: bool) {
+        let w = self.window();
+        let state = self.state.borrow();
+        let Some(game) = state.games.get(index as usize) else { return };
+        w.set_selected_game(index);
+        w.set_game_title(game_title(game).into());
+        w.set_game_meta(game_meta(game).into());
+        let has_timeline = game.length > 0.0;
+        w.set_has_timeline(has_timeline);
+        w.set_game_length(clock(game.length).into());
+        let events: Vec<EventItem> = game
+            .events
+            .iter()
+            .map(|e| EventItem {
+                time: clock(e.game_time).into(),
+                label: e.label.clone().into(),
+                path: self.clips.join(&e.clip).to_string_lossy().as_ref().into(),
+                offset: e.offset as f32,
+                pos: if has_timeline { (e.game_time / game.length).clamp(0.0, 1.0) as f32 } else { 0.0 },
+            })
+            .collect();
+        let count = events.len() as i32;
+        w.set_events(Rc::new(slint::VecModel::from(events)).into());
+        drop(state);
+        let current = w.get_selected_event();
+        if reset || current < 0 || current >= count {
+            self.select_event(if count > 0 { 0 } else { -1 }, false);
+        }
+    }
+
+    /// Lädt den Clip des Highlights; `play` startet kurz vor dem Moment, sonst nur ein Standbild.
+    fn select_event(self: &Rc<Self>, index: i32, play: bool) {
+        let w = self.window();
+        w.set_selected_event(index);
+        let mut state = self.state.borrow_mut();
+        state.playback = None;
+        w.set_playing(false);
+        let Some(event) = state.games.get(w.get_selected_game() as usize).and_then(|g| g.events.get(index as usize)).cloned() else {
+            w.set_frame(Default::default());
+            w.set_duration(0.0);
+            w.set_position(0.0);
+            w.set_clip_marks(Default::default());
+            state.clip = None;
+            return;
+        };
+        let path = self.clips.join(&event.clip);
+        let Some(info) = player::probe(&path) else {
+            drop(state);
+            show_notice(&w, "Clip lässt sich nicht lesen");
+            return;
+        };
+        let game = &state.games[w.get_selected_game() as usize];
+        let marks: Vec<f32> = game
+            .events
+            .iter()
+            .filter(|e| e.clip == event.clip && info.duration > 0.0)
+            .map(|e| (e.offset / info.duration).clamp(0.0, 1.0) as f32)
+            .collect();
+        w.set_clip_marks(Rc::new(slint::VecModel::from(marks)).into());
+        w.set_duration(info.duration as f32);
+        state.clip = Some((path, info));
+        drop(state);
+        let from = (event.offset - 3.0).max(0.0); // direkt vor die Aktion springen
+        self.play_from(from, play);
+    }
+
+    fn play_from(self: &Rc<Self>, from: f64, play: bool) {
+        let w = self.window();
+        let mut state = self.state.borrow_mut();
+        state.playback = None; // alte Wiedergabe stoppen, bevor die neue startet
+        let Some((path, info)) = &state.clip else { return };
+        w.set_position(from as f32);
+        let weak = self.window.clone();
+        let on_frame = move |img: slint::Image, pos: f64| {
+            if let Some(w) = weak.upgrade() {
+                w.set_frame(img);
+                w.set_position(pos as f32);
+            }
+        };
+        let weak = self.window.clone();
+        let on_end = move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_playing(false);
+            }
+        };
+        match player::start(path, info, from, !play, on_frame, on_end) {
+            Ok(p) => {
+                state.playback = Some(p);
+                w.set_playing(play);
+            }
+            Err(e) => {
+                drop(state);
+                show_notice(&w, &format!("Wiedergabe fehlgeschlagen: {e}"));
+            }
+        }
+    }
+
+    fn toggle_play(self: &Rc<Self>) {
+        let w = self.window();
+        if w.get_playing() {
+            self.state.borrow_mut().playback = None;
+            w.set_playing(false);
+        } else {
+            let pos = w.get_position() as f64;
+            let at_end = pos >= w.get_duration() as f64 - 0.2;
+            self.play_from(if at_end { 0.0 } else { pos }, true);
+        }
+    }
+
+    fn stop(&self) {
+        self.state.borrow_mut().playback = None;
+        if let Some(w) = self.window.upgrade() {
+            w.set_playing(false);
+        }
+    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -487,10 +749,19 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let window = AppWindow::new()?;
     let tray = Tray::new()?;
-    refresh(&window, &clips);
+    let app = Rc::new(App { window: window.as_weak(), clips: clips.clone(), state: RefCell::default() });
+    app.reload();
 
-    window.on_play(|path| {
-        let _ = Command::new("explorer").arg(path.as_str()).spawn();
+    let a = app.clone();
+    window.on_select_game(move |i| a.select_game(i, true));
+    let a = app.clone();
+    window.on_select_event(move |i| a.select_event(i, true));
+    let a = app.clone();
+    window.on_toggle_play(move || a.toggle_play());
+    let a = app.clone();
+    window.on_seek(move |pos| {
+        let playing = a.window().get_playing();
+        a.play_from(pos as f64, playing);
     });
     window.on_reveal(|path| {
         let _ = Command::new("explorer").raw_arg(format!("/select,\"{path}\"")).spawn();
@@ -507,20 +778,25 @@ fn main() -> Result<(), slint::PlatformError> {
             Err(e) => show_notice(&w, &format!("Kopieren fehlgeschlagen: {e}")),
         }
     });
-    let (weak, dir) = (window.as_weak(), clips.clone());
+    let a = app.clone();
     window.on_remove(move |path| {
-        let Some(w) = weak.upgrade() else { return };
+        a.stop(); // FFmpeg hält die Datei offen, solange sie läuft
         let mp4 = PathBuf::from(path.as_str());
-        let thumb = mp4.with_extension("jpg");
-        let files: Vec<PathBuf> = [mp4, thumb].into_iter().filter(|p| p.exists()).collect();
-        show_notice(&w, if recycle(&files) { "In den Papierkorb verschoben" } else { "Löschen fehlgeschlagen" });
-        refresh(&w, &dir);
+        let files: Vec<PathBuf> = [mp4.clone(), mp4.with_extension("jpg")].into_iter().filter(|p| p.exists()).collect();
+        let ok = recycle(&files);
+        a.reload();
+        show_notice(&a.window(), if ok { "In den Papierkorb verschoben" } else { "Löschen fehlgeschlagen" });
+    });
+    let a = app.clone();
+    window.window().on_close_requested(move || {
+        a.stop(); // versteckt im Tray soll nichts mehr dekodieren
+        slint::CloseRequestResponse::HideWindow
     });
 
-    let (weak, dir) = (window.as_weak(), clips.clone());
+    let (a, weak) = (app.clone(), window.as_weak());
     tray.on_show_window(move || {
         if let Some(w) = weak.upgrade() {
-            refresh(&w, &dir); // Clips können inzwischen im Explorer gelöscht oder hinzugefügt worden sein
+            a.reload(); // Clips können inzwischen im Explorer gelöscht oder hinzugefügt worden sein
             let _ = w.show();
         }
     });
@@ -530,26 +806,26 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let (weak, tray_weak, dir) = (window.as_weak(), tray.as_weak(), clips.clone());
     thread::spawn(move || {
-        record_loop(dir.clone(), move |update| {
-            let (dir, tray_weak) = (dir.clone(), tray_weak.clone());
-            let _ = weak.upgrade_in_event_loop(move |w| {
-                match update {
-                    Update::Recording(on) => {
-                        w.set_recording(on);
-                        w.set_status(if on { "Aufnahme läuft" } else { "Wartet auf ein League-Spiel" }.into());
-                        if let Some(t) = tray_weak.upgrade() {
-                            t.set_recording(on);
-                        }
+        record_loop(dir, move |update| {
+            let tray_weak = tray_weak.clone();
+            let _ = weak.upgrade_in_event_loop(move |w| match update {
+                Update::Recording(on) => {
+                    w.set_recording(on);
+                    w.set_status(if on { "Aufnahme läuft" } else { "Wartet auf ein League-Spiel" }.into());
+                    if let Some(t) = tray_weak.upgrade() {
+                        t.set_recording(on);
                     }
-                    Update::Saved(label) => {
-                        refresh(&w, &dir);
-                        show_notice(&w, &format!("{label} gespeichert"));
-                    }
-                    Update::Error(msg) => w.set_status(msg.into()),
                 }
+                Update::Saved(label) => {
+                    w.invoke_reload();
+                    show_notice(&w, &format!("{label} gespeichert"));
+                }
+                Update::Error(msg) => w.set_status(msg.into()),
             });
         })
     });
+    let a = app.clone();
+    window.on_reload(move || a.reload());
 
     window.show()?;
     tray.show()?;
@@ -607,7 +883,7 @@ mod tests {
         let start = SystemTime::now();
         let mut child = start_recorder(&buffer).unwrap();
         thread::sleep(Duration::from_secs(7));
-        let clip = save_clip(&buffer, &dir, start, "Smoke").unwrap();
+        let (clip, _) = save_clip(&buffer, &dir, start, "Smoke").unwrap();
         let _ = child.kill();
         assert!(fs::metadata(&clip).unwrap().len() > 100_000, "Clip zu klein: {}", clip.display());
     }
@@ -641,6 +917,46 @@ mod tests {
         // Ringpuffer ist übergelaufen: seg00 ist das neueste.
         let segs = vec![s("seg00", 8), s("seg01", 2), s("seg02", 4), s("seg03", 6)];
         let picked = segments_since(segs, t + Duration::from_secs(3));
-        assert_eq!(picked, [PathBuf::from("seg02"), PathBuf::from("seg03"), PathBuf::from("seg00")]);
+        assert_eq!(picked, [s("seg02", 4), s("seg03", 6), s("seg00", 8)]);
+    }
+
+    #[test]
+    fn formats_game_clock_and_titles() {
+        assert_eq!(clock(754.9), "12:34");
+        assert_eq!(clock(5.0), "0:05");
+        let mut g = GameLog { id: "2026-11-27_21-03-10".into(), length: 1930.0, ..Default::default() };
+        assert_eq!(game_title(&g), "League-Spiel");
+        g.champion = "Ahri".into();
+        g.result = "Sieg".into();
+        assert_eq!(game_title(&g), "Ahri · Sieg");
+        g.events.push(LoggedEvent { game_time: 1.0, label: "Kill".into(), clip: "a.mp4".into(), offset: 15.0 });
+        assert_eq!(game_meta(&g), "27.11.2026 · 21:03 · 32:10 · 1 Highlight");
+    }
+
+    #[test]
+    fn loads_games_and_loose_clips() {
+        let dir = std::env::temp_dir().join("thorium-library-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["2026-11-27_21-10-00_Kill.mp4", "2026-11-27_21-20-00_Ace.mp4", "2026-01-01_10-00-00_Alt.mp4"] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        let ev = |t: f64, l: &str, c: &str| LoggedEvent { game_time: t, label: l.into(), clip: c.into(), offset: 15.0 };
+        let log = GameLog {
+            id: "2026-11-27_21-03-10".into(),
+            champion: "Ahri".into(),
+            result: "Sieg".into(),
+            length: 1900.0,
+            // unsortiert und mit einem Clip, der inzwischen gelöscht wurde
+            events: vec![ev(900.0, "Ace", "2026-11-27_21-20-00_Ace.mp4"), ev(300.0, "Kill", "2026-11-27_21-10-00_Kill.mp4"), ev(400.0, "Weg", "weg.mp4")],
+        };
+        write_log(&dir, &log);
+
+        let games = load_games(&dir);
+        assert_eq!(games.len(), 2);
+        let labels: Vec<_> = games[0].events.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["Kill", "Ace"]);
+        assert_eq!(game_title(&games[1]), "Einzelne Clips");
+        assert_eq!(games[1].events[0].label, "Alt");
     }
 }
