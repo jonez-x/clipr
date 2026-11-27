@@ -1,4 +1,4 @@
-# Konzept – Open-Source Auto-Clip-Recorder
+# Thorium – Konzept
 
 Ultra-leichter, komplett freier Auto-Clip-Recorder für Spiele. Keine Paywall, keine Cloud, keine Werbung.
 
@@ -37,10 +37,10 @@ Windows Graphics Capture ──► D3D11-Textur (bleibt auf GPU)
 
 Das MVP lässt FFmpeg die schwere Arbeit machen, statt Capture und Encoder selbst zu bauen:
 
-- **Bild:** FFmpeg `ddagrab` (Desktop Duplication, GPU) → `hevc_nvenc` → 2-s-TS-Segmente, 60-s-Ringpuffer auf der Platte (`%TEMP%\autoclip-buffer`)
+- **Bild:** FFmpeg `ddagrab` (Desktop Duplication, GPU) → `hevc_nvenc` → 2-s-TS-Segmente, 60-s-Ringpuffer auf der Platte (`%TEMP%\thorium-buffer`)
 - **Ton:** WASAPI-Loopback in Rust → rohes PCM per stdin an FFmpeg, Stille wird mit Nullen aufgefüllt
 - **Highlights:** Polling von `/liveclientdata/allgamedata` jede Sekunde, nahe Events werden zu einem Clip zusammengefasst (15 s vorher, 5 s nachher)
-- **Clip:** passende Segmente per FFmpeg-Concat ohne Re-Encode → `Videos\Autoclip\<Datum>_<Highlight>.mp4`
+- **Clip:** passende Segmente per FFmpeg-Concat ohne Re-Encode → `Videos\Thorium\<Datum>_<Highlight>.mp4`
 
 - **UI:** Slint mit Software-Renderer (fluent-dark), Tray-Icon (rot = Aufnahme), Clip-Liste mit Vorschaubild; Abspielen im Standardplayer, Kopieren als Datei in die Zwischenablage (für Discord), Im Ordner zeigen, Löschen in den Papierkorb. Ca. 26 MB RAM mit offenem Fenster.
 

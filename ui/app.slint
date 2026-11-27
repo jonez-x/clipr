@@ -94,7 +94,7 @@ component ClipRow inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "autoclip";
+    title: "Thorium";
     icon: @image-url("rec.png");
     preferred-width: 880px;
     preferred-height: 600px;
@@ -122,7 +122,7 @@ export component AppWindow inherits Window {
             spacing: 16px;
 
             Text {
-                text: "autoclip";
+                text: "Thorium";
                 font-size: 16px;
                 font-weight: 600;
                 color: Theme.text;
@@ -218,7 +218,7 @@ export component AppWindow inherits Window {
 export component Tray inherits SystemTrayIcon {
     in property <bool> recording;
     icon: recording ? @image-url("rec.png") : @image-url("idle.png");
-    tooltip: recording ? "autoclip · Aufnahme läuft" : "autoclip · wartet auf ein Spiel";
+    tooltip: recording ? "Thorium · Aufnahme läuft" : "Thorium · wartet auf ein Spiel";
 
     callback show-window();
     callback quit();

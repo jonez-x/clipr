@@ -1,4 +1,4 @@
-﻿//! autoclip: nimmt League of Legends im Hintergrund auf und speichert Highlights automatisch als MP4.
+//! Thorium: nimmt League of Legends im Hintergrund auf und speichert Highlights automatisch als MP4.
 //!
 //! FFmpeg nimmt Bild (ddagrab + NVENC) in einen 60-s-Ringpuffer aus 2-s-Segmenten auf.
 //! Diese App liefert den Spielsound (WASAPI-Loopback), liest die League Live Client API
@@ -396,7 +396,7 @@ enum Update {
 
 /// Läuft im Hintergrund-Thread: wartet auf League, nimmt auf und speichert Highlights.
 fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
-    let buffer = std::env::temp_dir().join("autoclip-buffer");
+    let buffer = std::env::temp_dir().join("thorium-buffer");
     // Die API läuft nur lokal mit Riots selbstsigniertem Zertifikat.
     // shortcut: Prüfung aus statt riotgames.pem zu pinnen, okay solange nur 127.0.0.1 angefragt wird.
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -482,7 +482,7 @@ fn refresh(window: &AppWindow, clips: &Path) {
 
 fn main() -> Result<(), slint::PlatformError> {
     kill_children_on_exit();
-    let clips = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Videos").join("Autoclip");
+    let clips = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Videos").join("Thorium");
     let _ = fs::create_dir_all(&clips);
 
     let window = AppWindow::new()?;
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     #[ignore]
     fn records_and_saves_a_clip() {
-        let dir = std::env::temp_dir().join("autoclip-smoke");
+        let dir = std::env::temp_dir().join("thorium-smoke");
         let buffer = dir.join("buffer");
         fs::create_dir_all(&dir).unwrap();
         let start = SystemTime::now();
@@ -616,14 +616,14 @@ mod tests {
     #[test]
     #[ignore]
     fn copies_and_recycles_files() {
-        let file = std::env::temp_dir().join("autoclip-clipboard-test.mp4");
+        let file = std::env::temp_dir().join("thorium-clipboard-test.mp4");
         fs::write(&file, b"test").unwrap();
         copy_file_to_clipboard(&file).unwrap();
         let out = Command::new("powershell")
             .args(["-NoProfile", "-Command", "Get-Clipboard -Format FileDropList"])
             .output()
             .unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).contains("autoclip-clipboard-test.mp4"));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("thorium-clipboard-test.mp4"));
         assert!(recycle(&[file.clone()]));
         assert!(!file.exists());
     }
