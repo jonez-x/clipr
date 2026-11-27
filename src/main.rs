@@ -632,18 +632,20 @@ impl App {
         w.set_selected_game(index);
         w.set_game_title(game_title(game).into());
         w.set_game_meta(game_meta(game).into());
-        let has_timeline = game.length > 0.0;
-        w.set_has_timeline(has_timeline);
-        w.set_game_length(clock(game.length).into());
+        // Ohne Spielprotokoll gibt es keine Spielzeit: dann die Clips gleichmäßig auf der Leiste verteilen.
+        let timed = game.length > 0.0;
+        w.set_game_length(if timed { clock(game.length) } else { String::new() }.into());
+        let n = game.events.len() as f64;
         let events: Vec<EventItem> = game
             .events
             .iter()
-            .map(|e| EventItem {
-                time: clock(e.game_time).into(),
+            .enumerate()
+            .map(|(i, e)| EventItem {
+                time: if timed { clock(e.game_time) } else { String::new() }.into(),
                 label: e.label.clone().into(),
                 path: self.clips.join(&e.clip).to_string_lossy().as_ref().into(),
                 offset: e.offset as f32,
-                pos: if has_timeline { (e.game_time / game.length).clamp(0.0, 1.0) as f32 } else { 0.0 },
+                pos: if timed { (e.game_time / game.length).clamp(0.0, 1.0) } else { (i as f64 + 0.5) / n } as f32,
             })
             .collect();
         let count = events.len() as i32;
@@ -742,6 +744,53 @@ impl App {
     }
 }
 
+/// Windows 11: abgerundete Ecken und Schatten auch ohne Systemrahmen.
+/// winit legt das native Fenster erst einige Event-Runden nach `show()` an: so lange nachfragen (max. 2 s).
+fn round_corners(window: &AppWindow) {
+    try_round_corners(window.as_weak(), 40);
+}
+
+fn try_round_corners(weak: slint::Weak<AppWindow>, tries_left: u32) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    slint::Timer::single_shot(Duration::from_millis(50), move || {
+        match weak.upgrade().and_then(|w| hwnd(&w)) {
+            Some(hwnd) => {
+                let pref = DWMWCP_ROUND;
+                unsafe {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &pref as *const _ as *const _,
+                        std::mem::size_of_val(&pref) as u32,
+                    );
+                }
+            }
+            None if tries_left > 0 => try_round_corners(weak, tries_left - 1),
+            None => {}
+        }
+    });
+}
+
+fn hwnd(window: &AppWindow) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window().window_handle().window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+/// Übergibt einen Mausdruck an Windows, als wäre er auf Titelleiste oder Rahmen gefallen.
+fn native_frame_drag(window: &AppWindow, hit_test: usize) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCLBUTTONDOWN};
+    let Some(hwnd) = hwnd(window) else { return };
+    unsafe {
+        let _ = ReleaseCapture();
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(hit_test)), Some(LPARAM(0)));
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     kill_children_on_exit();
     let clips = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Videos").join("Thorium");
@@ -798,6 +847,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Some(w) = weak.upgrade() {
             a.reload(); // Clips können inzwischen im Explorer gelöscht oder hinzugefügt worden sein
             let _ = w.show();
+            round_corners(&w);
         }
     });
     tray.on_quit(|| {
@@ -827,7 +877,53 @@ fn main() -> Result<(), slint::PlatformError> {
     let a = app.clone();
     window.on_reload(move || a.reload());
 
+    let a = app.clone();
+    window.on_step(move |delta| {
+        let w = a.window();
+        let next = w.get_selected_event() + delta;
+        if (0..slint::Model::row_count(&w.get_events()) as i32).contains(&next) {
+            a.select_event(next, true);
+        }
+    });
+
+    // Eigene Titelleiste: Verschieben und Größe ändern übernimmt Windows selbst (inkl. Andocken an Bildschirmränder).
+    const HTCAPTION: usize = 2;
+    let weak = window.as_weak();
+    window.on_drag_window(move || {
+        if let Some(w) = weak.upgrade() {
+            native_frame_drag(&w, HTCAPTION);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_resize(move |direction| {
+        // Reihenfolge wie in der UI: O, N, NO, NW, S, SO, SW, W → Windows-Hit-Test-Codes
+        const HIT: [usize; 8] = [11, 12, 14, 13, 15, 17, 16, 10];
+        if let Some(w) = weak.upgrade() {
+            native_frame_drag(&w, HIT[direction.clamp(0, 7) as usize]);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_minimize(move || {
+        if let Some(w) = weak.upgrade() {
+            w.window().set_minimized(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_toggle_maximize(move || {
+        if let Some(w) = weak.upgrade() {
+            let max = !w.window().is_maximized();
+            w.window().set_maximized(max);
+            w.set_zoomed(max);
+        }
+    });
+    let a = app.clone();
+    window.on_close_window(move || {
+        a.stop(); // versteckt im Tray soll nichts mehr dekodieren
+        let _ = a.window().hide();
+    });
+
     window.show()?;
+    round_corners(&window);
     tray.show()?;
     slint::run_event_loop_until_quit()
 }
