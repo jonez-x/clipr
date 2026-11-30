@@ -24,6 +24,7 @@ First public version.
 - Single instance: starting Clipr again brings the running window to the front
 - Survives switching or unplugging the audio output device during a game
 - A short hiccup of the League API no longer ends the recording
+- Installer (`clipr-setup.exe`): per-user install without admin rights, Start menu entry, optional start with Windows (quietly in the tray via `--tray`), in-place updates and a clean uninstall that keeps your clips
 - Games grouped by day, a favorites list, and deleting a whole game
 - Favorite clips (star or F key), which are never deleted automatically
 - Optional storage limit that deletes the oldest clips once exceeded

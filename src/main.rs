@@ -1658,8 +1658,11 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = a.window().hide();
     });
 
-    window.show()?;
-    round_corners(&window);
+    // Beim Autostart mit Windows (`--tray`) still im Tray starten, sonst gleich das Fenster zeigen.
+    if !std::env::args().any(|a| a == "--tray") {
+        window.show()?;
+        round_corners(&window);
+    }
     tray.show()?;
     slint::run_event_loop_until_quit()
 }

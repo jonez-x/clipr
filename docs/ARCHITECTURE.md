@@ -7,7 +7,7 @@ Clipr keeps its own code small by letting FFmpeg do the heavy media work. The Ru
 - Under 50 MB of RAM in the background and almost no CPU while you play
 - Nothing injected into the game process, so anti-cheat (including Vanguard) has nothing to object to
 - Saving a clip takes under a second because it's a remux, never a re-encode
-- One portable folder: `clipr.exe` plus FFmpeg
+- One folder: `clipr.exe` plus FFmpeg, installed per user by `installer/clipr.iss` (Inno Setup) or used portably from the zip
 
 ## Recording pipeline
 

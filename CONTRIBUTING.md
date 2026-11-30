@@ -62,6 +62,7 @@ cargo test -- --ignored
 
 - Write commit messages in the imperative ("Add AMD encoder"), with the why in the body when it isn't obvious.
 - Add user-facing changes to [CHANGELOG.md](CHANGELOG.md) under *Unreleased*.
-- Releases are cut by pushing a tag like `v0.2.0`. The release workflow builds the app, bundles FFmpeg and publishes the zip.
+- Releases are cut by pushing a tag like `v0.2.0`. The release workflow builds the app, bundles FFmpeg and publishes the installer and the portable zip.
+- To build the installer locally, install [Inno Setup](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`) and run `iscc /DAppVersion=0.1.0 /DFfmpegDir=<folder with ffmpeg.exe> /DFfmpegLicense=<FFmpeg license file> installer\clipr.iss`. The result is `dist\clipr-setup.exe`.
 
 By contributing you agree that your contributions are licensed under the [GPL-3.0](LICENSE).

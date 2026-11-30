@@ -29,9 +29,11 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 
 ## Install
 
-1. Download `clipr-windows-x64.zip` from the [latest release](https://github.com/jonez-x/clipr/releases/latest).
-2. Extract it anywhere and run `clipr.exe`. FFmpeg is included.
-3. Play League. The tray icon turns red while Clipr is recording.
+1. Download [`clipr-setup.exe`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-setup.exe) from the latest release and run it. No admin rights needed, FFmpeg is included.
+2. Keep *Start with Windows* checked, so Clipr waits quietly in the tray and records every game.
+3. Play League. The tray icon's dot turns red while Clipr is recording.
+
+To update, run the newer installer over the old one. Uninstalling from *Settings → Apps* keeps your clips in `Videos\Clipr`. Prefer no installer? [`clipr-windows-x64.zip`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-windows-x64.zip) is the portable version.
 
 **Requirements:** Windows 10 (version 2004 or later) or Windows 11, and an NVIDIA GPU with NVENC. AMD and Intel support is on the [roadmap](#roadmap).
 

@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag like v0.2.0 to publish a release. The asset name stays the same across versions, so
-# https://github.com/jonez-x/clipr/releases/latest/download/clipr-windows-x64.zip always points to the newest build.
+# Push a tag like v0.2.0 to publish a release. Asset names stay the same across versions, so
+# https://github.com/jonez-x/clipr/releases/latest/download/clipr-setup.exe always points to the newest installer
+# (and .../clipr-windows-x64.zip to the portable build).
 on:
   push:
     tags: ["v*"]
@@ -45,8 +46,15 @@ jobs:
             Out-File (Join-Path $dir FFMPEG-SOURCE.txt) -Encoding utf8
 
           Compress-Archive "$dir/*" dist/clipr-windows-x64.zip
-          (Get-FileHash dist/clipr-windows-x64.zip -Algorithm SHA256).Hash.ToLower() + "  clipr-windows-x64.zip" |
-            Out-File dist/clipr-windows-x64.zip.sha256 -Encoding ascii
+
+          # Installer (per user, no admin): Start menu entry, optional autostart, uninstaller, in-place updates
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" "/DFfmpegDir=$($ffmpeg.DirectoryName)" "/DFfmpegLicense=$(Join-Path $ffmpeg.Directory.Parent.FullName LICENSE.txt)" installer/clipr.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+
+          foreach ($f in "clipr-windows-x64.zip", "clipr-setup.exe") {
+            (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower() + "  $f" | Out-File "dist/$f.sha256" -Encoding ascii
+          }
 
       - name: Publish
         env:
@@ -57,5 +65,5 @@ jobs:
           $notes = [regex]::Match($changelog, "(?s)## \[$([regex]::Escape($env:VERSION))\][^\n]*\n(.*?)(?=\n## \[|\n\[)").Groups[1].Value.Trim()
           if (-not $notes) { throw "No CHANGELOG.md section for $env:VERSION" }
           $notes | Out-File notes.md -Encoding utf8
-          gh release create "${{ github.ref_name }}" dist/clipr-windows-x64.zip dist/clipr-windows-x64.zip.sha256 `
+          gh release create "${{ github.ref_name }}" dist/clipr-setup.exe dist/clipr-setup.exe.sha256 dist/clipr-windows-x64.zip dist/clipr-windows-x64.zip.sha256 `
             --title "Clipr ${{ github.ref_name }}" --notes-file notes.md
