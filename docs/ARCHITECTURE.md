@@ -19,8 +19,8 @@ Game audio ── WASAPI loopback (Rust) ── raw PCM over stdin ────�
 League Live Client API ── polled every second ──► highlight? ── wait 5 s ──► concat segments → MP4
 ```
 
-- **Video:** FFmpeg's `ddagrab` captures the main monitor, and `hevc_nvenc` encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that.
-- **Audio:** the default output device is captured through WASAPI loopback and streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync.
+- **Video:** Clipr finds the League window, works out which monitor it's on and its client area, and passes that region to FFmpeg's `ddagrab`. Without a League window it falls back to the main monitor. `hevc_nvenc` encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that.
+- **Audio:** the default output device is captured through WASAPI loopback and streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync. Writing to FFmpeg runs on its own thread with a 200 ms capture buffer, because a blocked write would otherwise drop audio.
 - **Ring buffer:** FFmpeg writes 2-second MPEG-TS segments to `%TEMP%\clipr-buffer`, overwriting the oldest after 60 seconds.
 - **Clips:** when a highlight happens, Clipr waits 5 seconds, then picks every segment written since 15 seconds before the event and joins them with FFmpeg's concat demuxer into `Videos\Clipr\<date>_<highlight>.mp4`. Events close together (a kill followed by a double kill) are merged into one clip.
 - **Lifetime:** FFmpeg only runs while a League game is in progress. A Windows job object ensures it dies with Clipr, even after a crash.
@@ -43,6 +43,10 @@ Events that already happened when Clipr attaches mid-game are ignored.
 
 Each match gets a JSON file in `Videos\Clipr\games\`, named after the time recording started. It holds the champion, the result, the game length and every highlight with its game time, clip file and offset within the clip. The timeline in the UI is built from these files. Clips without a game log, for example from older versions, appear under *Einzelne Clips*.
 
+## Favorites and storage limit
+
+Favorites are a list of clip file names in `Videos\Clipr\favorites.json`. The storage limit lives in `%APPDATA%\Clipr\settings.json`. After every saved clip, at startup and when the limit changes, Clipr adds up the size of all clips and permanently deletes the oldest ones until everything fits. Favorites and the newest clip are never deleted. Deleting a game by hand moves its clips to the recycle bin instead.
+
 ## User interface
 
 - **Slint** with the software renderer: no GPU context, low memory use, and it only redraws when something changes.
@@ -51,11 +55,11 @@ Each match gets a JSON file in `Videos\Clipr\games\`, named after the time recor
 
 ## Built-in player (`src/player.rs`)
 
-One FFmpeg process decodes the clip, scaled to at most 1280 px wide, into raw RGBA frames for the UI. A second one decodes the audio into PCM for WASAPI. The audio clock drives the video, and late frames are dropped to catch up. Seeking and pausing simply restart both processes at the new position. Nothing runs while the window is closed.
+One FFmpeg process decodes the clip, scaled to the exact size of the player area with Lanczos, into raw RGBA frames for the UI. A second one decodes the audio into PCM for WASAPI. The audio clock drives the video, and late frames are dropped to catch up. Seeking and pausing simply restart both processes at the new position. Nothing runs while the window is closed.
 
 ## Known limits
 
 - NVIDIA only (NVENC). AMD (`hevc_amf`) and Intel (`hevc_qsv`) need an encoder switch.
-- The main monitor is captured, not the game window.
+- The game window's region is fixed when the game starts. Moving the window mid-game isn't followed, and windows placed on top of the game are recorded too.
 - System audio is recorded, including voice chat.
 - The interface is German only.

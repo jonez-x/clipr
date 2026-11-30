@@ -20,7 +20,9 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 
 - **Automatic highlights:** kills, double to penta kills, aces, Dragon/Baron/Herald and victories, detected through Riot's official Live Client Data API
 - **Light on resources:** around 30 MB of RAM, the GPU does the encoding (NVENC), and saving a clip is a lossless remux that takes under a second
-- **Match timeline:** every game gets a timeline with one marker per highlight, plus a built-in player
+- **Match timeline:** every game gets a timeline with an icon per highlight, plus a built-in player
+- **Only the game:** Clipr records just the League window, not Discord or your browser next to it
+- **Favorites and storage limit:** star the clips you want to keep, and let Clipr delete the oldest ones once a size limit is reached
 - **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V
 - **Anti-cheat friendly:** Clipr never injects into or reads from the game process. It captures the screen through the Windows Desktop Duplication API.
 - **Local only:** clips stay in `Videos\Clipr`. No telemetry, no uploads.
@@ -44,13 +46,15 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 | Play or pause | <kbd>Space</kbd> or click the video |
 | Previous or next highlight | <kbd>←</kbd> / <kbd>→</kbd> |
 | Copy the clip for Discord | <kbd>Ctrl</kbd>+<kbd>C</kbd>, then paste in Discord |
+| Mark as favorite | <kbd>F</kbd> or the star. Favorites are never deleted automatically |
+| Set a storage limit | Gear icon in the title bar |
 | Quit | Right-click the tray icon → *Beenden* |
 
 The interface is currently in German. Translations are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## How it works
 
-FFmpeg captures the screen with `ddagrab` and encodes on the GPU into 2-second segments, forming a 60-second ring buffer. Clipr supplies the game audio through WASAPI loopback, polls the League client's local API once per second, and stitches the matching segments into a clip without re-encoding. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+FFmpeg captures the League window with `ddagrab` and encodes on the GPU into 2-second segments, forming a 60-second ring buffer. Clipr supplies the game audio through WASAPI loopback, polls the League client's local API once per second, and stitches the matching segments into a clip without re-encoding. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Roadmap
 
@@ -58,7 +62,7 @@ FFmpeg captures the screen with `ddagrab` and encodes on the GPU into 2-second s
 - [ ] AMD (AMF) and Intel (Quick Sync) encoders
 - [ ] Start with Windows
 - [ ] Microphone track
-- [ ] Settings (clip length, quality, which events to clip)
+- [ ] More settings (clip length, quality, which events to clip)
 - [ ] English UI and translations
 - [ ] More games
 

@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
@@ -169,14 +170,88 @@ impl Watcher {
 
 // --- Aufnahme ---
 
+/// Ausschnitt eines Monitors, wie `ddagrab` ihn erwartet.
+#[derive(Debug, PartialEq)]
+struct Region {
+    output: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+/// Rechteck als (links, oben, rechts, unten) in Desktop-Pixeln.
+type Rect = (i32, i32, i32, i32);
+
+/// Fensterinhalt relativ zum Monitor, auf den Monitor begrenzt und mit geraden Maßen (für den Encoder).
+fn crop_to_monitor(window: Rect, monitor: Rect, output: u32) -> Option<Region> {
+    let (l, t) = (window.0.max(monitor.0), window.1.max(monitor.1));
+    let (r, b) = (window.2.min(monitor.2), window.3.min(monitor.3));
+    let (w, h) = ((r - l) & !1, (b - t) & !1);
+    (w >= 64 && h >= 64).then_some(Region {
+        output,
+        x: l - monitor.0,
+        y: t - monitor.1,
+        w,
+        h,
+    })
+}
+
+/// Sucht das League-Spielfenster, damit nur das Spiel aufgenommen wird und nicht Discord oder der Browser daneben.
+/// shortcut: Bereich wird beim Spielstart festgelegt, Verschieben des Fensters im Spiel wird nicht nachgeführt.
+fn game_region() -> Option<Region> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect};
+    use windows::core::w;
+    unsafe {
+        let hwnd = FindWindowW(w!("RiotWindowClass"), None)
+            .or_else(|_| FindWindowW(None, w!("League of Legends (TM) Client")))
+            .ok()?;
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client).ok()?;
+        let mut origin = POINT::default();
+        ClientToScreen(hwnd, &mut origin).as_bool().then_some(())?;
+        let window = (
+            origin.x,
+            origin.y,
+            origin.x + client.right,
+            origin.y + client.bottom,
+        );
+
+        // ddagrab zählt die Ausgänge der ersten Grafikkarte: den passenden zum Fenster suchen.
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let adapter = CreateDXGIFactory1::<IDXGIFactory1>()
+            .ok()?
+            .EnumAdapters1(0)
+            .ok()?;
+        (0..16).find_map(|i| {
+            let desc = adapter.EnumOutputs(i).ok()?.GetDesc().ok()?;
+            let m = desc.DesktopCoordinates;
+            (desc.Monitor == monitor)
+                .then(|| crop_to_monitor(window, (m.left, m.top, m.right, m.bottom), i))?
+        })
+    }
+}
+
 fn start_recorder(buffer: &Path) -> std::io::Result<Child> {
     let _ = fs::remove_dir_all(buffer);
     fs::create_dir_all(buffer)?;
     // HEVC statt H.264: H.264-NVENC schafft nur 4096 px Breite, Ultrawide-Monitore sind breiter.
-    // shortcut: fest auf NVENC und den Hauptmonitor, für AMD/Intel hevc_amf/hevc_qsv einsetzen.
+    // shortcut: fest auf NVENC, für AMD/Intel hevc_amf/hevc_qsv einsetzen.
+    let grab = match game_region() {
+        Some(r) => format!(
+            "ddagrab=framerate=60:output_idx={}:offset_x={}:offset_y={}:video_size={}x{}",
+            r.output, r.x, r.y, r.w, r.h
+        ),
+        None => "ddagrab=framerate=60".into(), // kein League-Fenster gefunden: ganzer Hauptmonitor
+    };
     let mut child = ffmpeg()
         .args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args(["-f", "lavfi", "-i", "ddagrab=framerate=60"])
+        .args(["-f", "lavfi", "-i", &grab])
         .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])
         .args(["-map", "0:v", "-map", "1:a"])
         .args([
@@ -215,15 +290,25 @@ fn start_recorder(buffer: &Path) -> std::io::Result<Child> {
 }
 
 /// Schickt den Systemsound (Loopback des Standard-Ausgabegeräts) als rohes PCM an FFmpeg.
-fn pump_audio(mut out: impl Write) -> Result<(), Box<dyn std::error::Error>> {
+fn pump_audio(mut out: impl Write + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
+    // Schreiben an FFmpeg kann kurz blockieren. Läuft es im selben Thread wie das Lesen, läuft der
+    // WASAPI-Puffer über und Ton geht verloren (hörbar als Abhacken). Darum eigener Schreib-Thread.
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        for chunk in rx {
+            if out.write_all(&chunk).is_err() {
+                break; // FFmpeg beendet
+            }
+        }
+    });
+
     wasapi::initialize_mta().ok()?;
     let device = wasapi::DeviceEnumerator::new()?.get_default_device(wasapi::Direction::Render)?;
     let mut client = device.get_iaudioclient()?;
     let format = wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, SAMPLE_RATE, 2, None);
-    let (_, min_period) = client.get_device_period()?;
     let mode = wasapi::StreamMode::PollingShared {
         autoconvert: true,
-        buffer_duration_hns: min_period * 10,
+        buffer_duration_hns: 2_000_000, // 200 ms Puffer: genug Reserve, falls ein Durchlauf länger dauert
     };
     // Capture auf einem Render-Gerät = Loopback.
     client.initialize_client(&format, wasapi::Direction::Capture, mode, None)?;
@@ -249,11 +334,10 @@ fn pump_audio(mut out: impl Write) -> Result<(), Box<dyn std::error::Error>> {
         if due > have + SAMPLE_RATE / 10 {
             queue.resize(queue.len() + (due - have) * FRAME_BYTES, 0);
         }
-        let (a, b) = queue.as_slices();
-        out.write_all(a)?;
-        out.write_all(b)?;
         sent += queue.len() / FRAME_BYTES;
-        queue.clear();
+        if tx.send(queue.drain(..).collect()).is_err() {
+            return Ok(()); // Schreib-Thread ist weg, FFmpeg wurde beendet
+        }
     }
 }
 
@@ -376,7 +460,7 @@ fn clock(secs: f64) -> String {
 }
 
 /// Alle Spiele, neueste zuerst. Clips ohne Spielprotokoll (z. B. aus älteren Versionen) landen in „Einzelne Clips“.
-fn load_games(clips: &Path) -> Vec<GameLog> {
+fn load_games(clips: &Path, favorites: &HashSet<String>) -> Vec<GameLog> {
     let mut games: Vec<GameLog> = fs::read_dir(clips.join("games"))
         .into_iter()
         .flatten()
@@ -389,7 +473,7 @@ fn load_games(clips: &Path) -> Vec<GameLog> {
     games.retain(|g| !g.events.is_empty());
     games.sort_by(|a, b| b.id.cmp(&a.id));
 
-    let known: std::collections::HashSet<&str> = games
+    let known: HashSet<&str> = games
         .iter()
         .flat_map(|g| g.events.iter().map(|e| e.clip.as_str()))
         .collect();
@@ -415,11 +499,37 @@ fn load_games(clips: &Path) -> Vec<GameLog> {
             ..Default::default()
         });
     }
+
+    // Favoriten als eigene Liste ganz oben: ein Eintrag pro Clip, neueste zuerst.
+    let mut favs: Vec<LoggedEvent> = Vec::new();
+    for e in games.iter().flat_map(|g| &g.events) {
+        if favorites.contains(&e.clip) && !favs.iter().any(|f| f.clip == e.clip) {
+            favs.push(LoggedEvent {
+                game_time: 0.0,
+                ..e.clone()
+            });
+        }
+    }
+    if !favs.is_empty() {
+        favs.sort_by(|a, b| b.clip.cmp(&a.clip));
+        games.insert(
+            0,
+            GameLog {
+                id: FAVORITES.into(),
+                events: favs,
+                ..Default::default()
+            },
+        );
+    }
     games
 }
 
+/// Kennung der Favoriten-Liste, kein echtes Spiel.
+const FAVORITES: &str = "favorites";
+
 fn game_title(g: &GameLog) -> String {
     match (g.id.is_empty(), g.champion.is_empty(), g.result.is_empty()) {
+        _ if g.id == FAVORITES => "Favoriten".into(),
         (true, ..) => "Einzelne Clips".into(),
         (_, true, true) => "League-Spiel".into(),
         (_, true, false) => g.result.clone(),
@@ -428,18 +538,174 @@ fn game_title(g: &GameLog) -> String {
     }
 }
 
+fn game_meta_count(g: &GameLog) -> String {
+    match g.events.len() {
+        1 => "1 Highlight".into(),
+        n => format!("{n} Highlights"),
+    }
+}
+
 fn game_meta(g: &GameLog) -> String {
-    let n = g.events.len();
-    let count = if n == 1 {
-        "1 Highlight".to_string()
-    } else {
-        format!("{n} Highlights")
-    };
-    if g.id.is_empty() {
+    let count = game_meta_count(g);
+    if g.id.is_empty() || g.id == FAVORITES {
         return count;
     }
     let (_, when) = describe(&format!("{}_x", g.id));
     format!("{when} · {} · {count}", clock(g.length))
+}
+
+/// Icon-Nummer für die UI (siehe `kind-icon` in app.slint).
+fn event_kind(label: &str) -> i32 {
+    match label {
+        "Kill" => 0,
+        "Doublekill" | "Triplekill" | "Quadrakill" | "Pentakill" => 1,
+        "Ace" => 2,
+        "Dragon" => 3,
+        "Baron" => 4,
+        "Herald" => 5,
+        "Sieg" => 6,
+        _ => 7,
+    }
+}
+
+/// Lokales Datum als `YYYY-MM-DD`, wie es auch in Clip- und Spielnamen steht.
+fn local_date(t: SystemTime) -> String {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // FILETIME zählt 100-ns-Schritte seit 1601
+    let ticks = t
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
+        / 100
+        + 116_444_736_000_000_000;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        let _ = FileTimeToSystemTime(&ft, &mut utc);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &utc, &mut local);
+    }
+    format!("{:04}-{:02}-{:02}", local.wYear, local.wMonth, local.wDay)
+}
+
+/// Überschrift für eine Gruppe von Spielen in der Seitenleiste.
+fn day_label(id: &str, today: &str, yesterday: &str) -> String {
+    match id.get(..10) {
+        _ if id == FAVORITES => String::new(),
+        None => "Älter".into(),
+        Some(d) if d == today => "Heute".into(),
+        Some(d) if d == yesterday => "Gestern".into(),
+        Some(d) => format!("{}.{}.{}", &d[8..10], &d[5..7], &d[..4]),
+    }
+}
+
+// --- Favoriten und Speicherlimit ---
+
+fn load_favorites(clips: &Path) -> HashSet<String> {
+    fs::read(clips.join("favorites.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_favorites(clips: &Path, favorites: &HashSet<String>) {
+    let mut list: Vec<&String> = favorites.iter().collect();
+    list.sort();
+    if let Ok(json) = serde_json::to_vec_pretty(&list) {
+        let _ = fs::write(clips.join("favorites.json"), json);
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+struct Settings {
+    storage_limit_gb: f64, // 0 = kein Limit
+}
+
+fn settings_path() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+        .join("Clipr")
+        .join("settings.json")
+}
+
+fn load_settings() -> Settings {
+    fs::read(settings_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(s: &Settings) {
+    let path = settings_path();
+    let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    if let Ok(json) = serde_json::to_vec_pretty(s) {
+        let _ = fs::write(path, json);
+    }
+}
+
+/// Clips mit Größe (inkl. Vorschaubild), sortiert nach Name = nach Aufnahmezeit.
+fn clip_sizes(clips: &Path) -> Vec<(String, u64)> {
+    let mut list: Vec<(String, u64)> = fs::read_dir(clips)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let name = e
+                .file_name()
+                .into_string()
+                .ok()
+                .filter(|n| n.ends_with(".mp4"))?;
+            let thumb = fs::metadata(e.path().with_extension("jpg")).map_or(0, |m| m.len());
+            Some((name, e.metadata().ok()?.len() + thumb))
+        })
+        .collect();
+    list.sort();
+    list
+}
+
+/// Welche Clips weg müssen, damit alles in `limit` Bytes passt: die ältesten zuerst,
+/// Favoriten nie, und der neueste Clip bleibt immer (sonst verschwindet er gleich nach dem Speichern).
+fn over_limit(clips: &[(String, u64)], favorites: &HashSet<String>, limit: u64) -> Vec<String> {
+    let mut total: u64 = clips.iter().map(|c| c.1).sum();
+    let mut doomed = Vec::new();
+    for (name, size) in clips.iter().take(clips.len().saturating_sub(1)) {
+        if total <= limit {
+            break;
+        }
+        if !favorites.contains(name) {
+            total -= size;
+            doomed.push(name.clone());
+        }
+    }
+    doomed
+}
+
+/// Setzt das eingestellte Speicherlimit durch. Löscht endgültig, denn der Papierkorb würde keinen Platz freigeben.
+fn enforce_limit(clips: &Path) -> usize {
+    let settings = load_settings();
+    if settings.storage_limit_gb <= 0.0 {
+        return 0;
+    }
+    let limit = (settings.storage_limit_gb * 1e9) as u64;
+    let doomed = over_limit(&clip_sizes(clips), &load_favorites(clips), limit);
+    doomed
+        .iter()
+        .filter(|name| {
+            let mp4 = clips.join(name);
+            let ok = fs::remove_file(&mp4).is_ok(); // schlägt fehl, solange der Player die Datei offen hat
+            if ok {
+                let _ = fs::remove_file(mp4.with_extension("jpg"));
+            }
+            ok
+        })
+        .count()
+}
+
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9).replace('.', ",")
 }
 
 /// `2026-11-27_21-30-05_Pentakill` → ("Pentakill", "27.11.2026 · 21:30")
@@ -601,6 +867,7 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                     }
                     write_log(&clips, log);
                 }
+                enforce_limit(&clips); // neuer Clip kann das Speicherlimit überschreiten
                 notify(Update::Saved(p.label));
             }
             Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
@@ -734,20 +1001,40 @@ impl App {
 
     /// Spiele neu einlesen und die Auswahl möglichst behalten.
     fn reload(self: &Rc<Self>) {
-        let games = load_games(&self.clips);
+        let favorites = load_favorites(&self.clips);
+        let games = load_games(&self.clips, &favorites);
         let w = self.window();
-        w.set_games(
-            Rc::new(slint::VecModel::from(
-                games
-                    .iter()
-                    .map(|g| GameItem {
-                        title: game_title(g).into(),
-                        meta: describe(&format!("{}_x", g.id)).1.into(),
-                    })
-                    .collect::<Vec<_>>(),
-            ))
-            .into(),
+        let now = SystemTime::now();
+        let (today, yesterday) = (
+            local_date(now),
+            local_date(now - Duration::from_secs(86_400)),
         );
+        let mut previous = String::new();
+        let items: Vec<GameItem> = games
+            .iter()
+            .map(|g| {
+                // Überschrift nur beim ersten Spiel eines Tages
+                let day = day_label(&g.id, &today, &yesterday);
+                let header = if day != previous {
+                    day.clone()
+                } else {
+                    String::new()
+                };
+                previous = day;
+                let time = describe(&format!("{}_x", g.id)).1;
+                GameItem {
+                    title: game_title(g).into(),
+                    meta: match time.split_once(" · ") {
+                        Some((_, clock_time)) => format!("{clock_time} · {}", game_meta_count(g)),
+                        None => game_meta_count(g),
+                    }
+                    .into(),
+                    header: header.into(),
+                    favorites: g.id == FAVORITES,
+                }
+            })
+            .collect();
+        w.set_games(Rc::new(slint::VecModel::from(items)).into());
         let keep = w
             .get_selected_game()
             .clamp(0, games.len().saturating_sub(1) as i32);
@@ -764,6 +1051,8 @@ impl App {
         w.set_selected_game(index);
         w.set_game_title(game_title(game).into());
         w.set_game_meta(game_meta(game).into());
+        w.set_game_deletable(!game.id.is_empty() && game.id != FAVORITES);
+        let favorites = load_favorites(&self.clips);
         // Ohne Spielprotokoll gibt es keine Spielzeit: dann die Clips gleichmäßig auf der Leiste verteilen.
         let timed = game.length > 0.0;
         w.set_game_length(
@@ -787,6 +1076,8 @@ impl App {
                 }
                 .into(),
                 label: e.label.clone().into(),
+                kind: event_kind(&e.label),
+                favorite: favorites.contains(&e.clip),
                 path: self.clips.join(&e.clip).to_string_lossy().as_ref().into(),
                 offset: e.offset as f32,
                 pos: if timed {
@@ -867,7 +1158,18 @@ impl App {
                 w.set_playing(false);
             }
         };
-        match player::start(path, info, from, !play, on_frame, on_end) {
+        // Physische Pixel der Player-Fläche, damit das Bild 1:1 und nicht grob hochskaliert erscheint.
+        let sf = w.window().scale_factor();
+        let (bw, bh) = (
+            (w.get_screen_width() * sf) as u32,
+            (w.get_screen_height() * sf) as u32,
+        );
+        let size = if bw > 0 && bh > 0 {
+            player::view_size(info, bw, bh)
+        } else {
+            player::view_size(info, 1280, 720)
+        };
+        match player::start(path, size, from, !play, on_frame, on_end) {
             Ok(p) => {
                 state.playback = Some(p);
                 w.set_playing(play);
@@ -896,6 +1198,105 @@ impl App {
         if let Some(w) = self.window.upgrade() {
             w.set_playing(false);
         }
+    }
+
+    fn toggle_favorite(self: &Rc<Self>, path: &str) {
+        let Some(name) = Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+        else {
+            return;
+        };
+        let mut favorites = load_favorites(&self.clips);
+        let added = favorites.insert(name.clone());
+        if !added {
+            favorites.remove(&name);
+        }
+        save_favorites(&self.clips, &favorites);
+        self.reload();
+        show_notice(
+            &self.window(),
+            if added {
+                "Zu Favoriten hinzugefügt"
+            } else {
+                "Aus Favoriten entfernt"
+            },
+        );
+    }
+
+    /// Verschiebt alle Clips des Spiels in den Papierkorb. Favoriten bleiben, dann bleibt auch das Spiel.
+    fn delete_game(self: &Rc<Self>) {
+        let w = self.window();
+        let Some(game) = self
+            .state
+            .borrow()
+            .games
+            .get(w.get_selected_game() as usize)
+            .cloned()
+        else {
+            return;
+        };
+        self.stop(); // FFmpeg hält den gerade gezeigten Clip offen
+        let favorites = load_favorites(&self.clips);
+        let mut clips: Vec<&String> = game.events.iter().map(|e| &e.clip).collect();
+        clips.dedup();
+        let (kept, doomed): (Vec<&String>, Vec<&String>) =
+            clips.into_iter().partition(|c| favorites.contains(*c));
+        let files: Vec<PathBuf> = doomed
+            .iter()
+            .flat_map(|c| {
+                let mp4 = self.clips.join(c);
+                [mp4.with_extension("jpg"), mp4]
+            })
+            .filter(|p| p.exists())
+            .collect();
+        let ok = files.is_empty() || recycle(&files);
+        if ok && kept.is_empty() {
+            let _ = fs::remove_file(self.clips.join("games").join(format!("{}.json", game.id)));
+        }
+        w.set_selected_event(-1);
+        self.reload();
+        show_notice(
+            &w,
+            &match (ok, kept.len()) {
+                (false, _) => "Löschen fehlgeschlagen".to_string(),
+                (true, 0) => "Spiel in den Papierkorb verschoben".to_string(),
+                (true, n) => format!("Spiel gelöscht, {n} Favorit(en) behalten"),
+            },
+        );
+    }
+
+    fn open_settings(&self) {
+        let w = self.window();
+        let s = load_settings();
+        w.set_limit_enabled(s.storage_limit_gb > 0.0);
+        w.set_limit_gb(if s.storage_limit_gb > 0.0 {
+            s.storage_limit_gb.round() as i32
+        } else {
+            50
+        });
+        let used: u64 = clip_sizes(&self.clips).iter().map(|c| c.1).sum();
+        w.set_storage_used(format!("Belegt: {}", gigabytes(used)).into());
+        w.set_settings_open(true);
+    }
+
+    fn apply_settings(self: &Rc<Self>, enabled: bool, gb: i32) {
+        let w = self.window();
+        save_settings(&Settings {
+            storage_limit_gb: if enabled { gb.max(1) as f64 } else { 0.0 },
+        });
+        self.stop(); // ein laufender Clip ließe sich nicht löschen
+        let deleted = enforce_limit(&self.clips);
+        w.set_settings_open(false);
+        self.reload();
+        show_notice(
+            &w,
+            &match deleted {
+                0 => "Einstellungen gespeichert".to_string(),
+                1 => "Gespeichert, 1 alter Clip gelöscht".to_string(),
+                n => format!("Gespeichert, {n} alte Clips gelöscht"),
+            },
+        );
     }
 }
 
@@ -973,6 +1374,7 @@ fn main() -> Result<(), slint::PlatformError> {
         clips: clips.clone(),
         state: RefCell::default(),
     });
+    enforce_limit(&clips); // Limit kann seit dem letzten Start gesenkt oder überschritten worden sein
     app.reload();
 
     let a = app.clone();
@@ -1069,6 +1471,14 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     let a = app.clone();
     window.on_reload(move || a.reload());
+    let a = app.clone();
+    window.on_toggle_favorite(move |path| a.toggle_favorite(&path));
+    let a = app.clone();
+    window.on_delete_game(move || a.delete_game());
+    let a = app.clone();
+    window.on_open_settings(move || a.open_settings());
+    let a = app.clone();
+    window.on_apply_settings(move |enabled, gb| a.apply_settings(enabled, gb));
 
     let a = app.clone();
     window.on_step(move |delta| {
@@ -1217,6 +1627,105 @@ mod tests {
     }
 
     #[test]
+    fn storage_limit_deletes_oldest_but_keeps_favorites_and_newest() {
+        let clips: Vec<(String, u64)> = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+            .iter()
+            .map(|n| (n.to_string(), 10))
+            .collect();
+        let none = HashSet::new();
+        assert!(over_limit(&clips, &none, 40).is_empty(), "passt genau");
+        assert_eq!(over_limit(&clips, &none, 25), ["a.mp4", "b.mp4"]);
+        let fav: HashSet<String> = ["a.mp4".to_string()].into();
+        assert_eq!(
+            over_limit(&clips, &fav, 25),
+            ["b.mp4", "c.mp4"],
+            "Favorit wird übersprungen"
+        );
+        // Limit kleiner als alles: der neueste Clip bleibt trotzdem
+        assert_eq!(over_limit(&clips, &none, 0), ["a.mp4", "b.mp4", "c.mp4"]);
+    }
+
+    #[test]
+    fn favorites_appear_as_their_own_list_on_top() {
+        let dir = std::env::temp_dir().join("clipr-favorites-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "2026-11-27_21-10-00_Kill.mp4",
+            "2026-11-27_21-10-05_Doublekill.mp4",
+        ] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        let fav: HashSet<String> = ["2026-11-27_21-10-05_Doublekill.mp4".to_string()].into();
+        let games = load_games(&dir, &fav);
+        assert_eq!(game_title(&games[0]), "Favoriten");
+        assert_eq!(games[0].events.len(), 1);
+        assert_eq!(games[0].events[0].label, "Doublekill");
+        assert_eq!(
+            game_title(&games[1]),
+            "Einzelne Clips",
+            "Favorit bleibt auch in seinem Spiel"
+        );
+        assert_eq!(games[1].events.len(), 2);
+    }
+
+    #[test]
+    fn labels_days_and_event_icons() {
+        assert_eq!(
+            day_label("2026-11-30_20-00-00", "2026-11-30", "2026-11-29"),
+            "Heute"
+        );
+        assert_eq!(
+            day_label("2026-11-29_23-59-00", "2026-11-30", "2026-11-29"),
+            "Gestern"
+        );
+        assert_eq!(
+            day_label("2026-11-27_21-03-10", "2026-11-30", "2026-11-29"),
+            "27.11.2026"
+        );
+        assert_eq!(day_label("", "2026-11-30", "2026-11-29"), "Älter");
+        assert_eq!(day_label(FAVORITES, "2026-11-30", "2026-11-29"), "");
+        assert_eq!(
+            local_date(SystemTime::UNIX_EPOCH + Duration::from_secs(1_764_500_000)).len(),
+            10
+        );
+        assert_eq!(event_kind("Pentakill"), 1);
+        assert_eq!(event_kind("Testclip"), 7);
+    }
+
+    #[test]
+    fn crops_game_window_to_its_monitor() {
+        let monitor = (2560, 0, 5120, 1440); // zweiter Monitor rechts
+        // Fenster im Fenstermodus: Innenbereich relativ zum Monitor, ungerade Breite wird gerade
+        assert_eq!(
+            crop_to_monitor((2700, 100, 4621, 1180), monitor, 1),
+            Some(Region {
+                output: 1,
+                x: 140,
+                y: 100,
+                w: 1920,
+                h: 1080
+            })
+        );
+        // Fenster ragt über den Rand: auf den Monitor begrenzt
+        assert_eq!(
+            crop_to_monitor((2400, -20, 3000, 600), monitor, 1),
+            Some(Region {
+                output: 1,
+                x: 0,
+                y: 0,
+                w: 440,
+                h: 600
+            })
+        );
+        // minimiertes oder winziges Fenster: lieber ganzer Monitor als Briefmarke
+        assert_eq!(
+            crop_to_monitor((-32000, -32000, -31840, -31972), monitor, 1),
+            None
+        );
+    }
+
+    #[test]
     fn describes_clip_names() {
         assert_eq!(
             describe("2026-11-27_21-30-05_Pentakill"),
@@ -1292,7 +1801,7 @@ mod tests {
         };
         write_log(&dir, &log);
 
-        let games = load_games(&dir);
+        let games = load_games(&dir, &HashSet::new());
         assert_eq!(games.len(), 2);
         let labels: Vec<_> = games[0].events.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(labels, ["Kill", "Ace"]);

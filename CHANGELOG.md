@@ -18,6 +18,11 @@ First public version.
 - Copy a clip as a file for Discord, show it in Explorer, or move it to the recycle bin
 - Frameless window with rounded corners on Windows 11 and keyboard shortcuts (Space, ←, →, Ctrl+C)
 - Logo and app icon; the tray icon's dot turns red while recording
+- Records only the League game window instead of the whole monitor
+- Event icons on the match timeline (kill, multikill, ace, Dragon, Baron, Herald, victory)
+- Games grouped by day, a favorites list, and deleting a whole game
+- Favorite clips (star or F key), which are never deleted automatically
+- Optional storage limit that deletes the oldest clips once exceeded
 
 [Unreleased]: https://github.com/jonez-x/clipr/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/jonez-x/clipr/releases/tag/v0.1.0

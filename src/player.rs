@@ -11,7 +11,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const FPS: f64 = 30.0;
-const MAX_WIDTH: u32 = 1280; // reicht fürs Fenster und hält Skalierung und Kopien billig
 
 pub struct ClipInfo {
     pub width: u32,
@@ -42,11 +41,17 @@ pub fn probe(path: &Path) -> Option<ClipInfo> {
     })
 }
 
-/// Bildgröße fürs Fenster: höchstens MAX_WIDTH breit, gerade Maße wie FFmpeg sie will.
-pub fn view_size(info: &ClipInfo) -> (u32, u32) {
-    let w = info.width.min(MAX_WIDTH) & !1;
-    let h = ((w as f64 * info.height as f64 / info.width as f64 / 2.0).round() as u32 * 2).max(2);
-    (w, h)
+/// Bildgröße, die genau in die Player-Fläche passt (Seitenverhältnis bleibt, nie größer als das Original).
+/// Der Software-Renderer skaliert nur grob, darum dekodiert FFmpeg gleich in Anzeigegröße.
+pub fn view_size(info: &ClipInfo, box_w: u32, box_h: u32) -> (u32, u32) {
+    let scale = (box_w as f64 / info.width as f64)
+        .min(box_h as f64 / info.height as f64)
+        .min(1.0);
+    let even = |v: f64| ((v / 2.0).round() as u32 * 2).max(2);
+    (
+        even(info.width as f64 * scale),
+        even(info.height as f64 * scale),
+    )
 }
 
 /// Eine laufende Wiedergabe. Fallenlassen stoppt sie.
@@ -69,13 +74,13 @@ impl Drop for Playback {
 /// `on_frame(bild, position)` und `on_end()` laufen im UI-Thread.
 pub fn start(
     path: &Path,
-    info: &ClipInfo,
+    size: (u32, u32),
     from: f64,
     still: bool,
     on_frame: impl Fn(Image, f64) + Send + Clone + 'static,
     on_end: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<Playback> {
-    let (w, h) = view_size(info);
+    let (w, h) = size;
     let stop = Arc::new(AtomicBool::new(false));
     let clock: Arc<Mutex<Option<Instant>>> = Arc::default();
     let seek = format!("{from:.3}");
@@ -92,7 +97,7 @@ pub fn start(
     ];
     let path_str = path.to_string_lossy();
     video_args.push(&path_str);
-    let filter = format!("scale={w}:{h},fps={FPS}");
+    let filter = format!("scale={w}:{h}:flags=lanczos,fps={FPS}");
     video_args.extend(["-an", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba"]);
     if still {
         video_args.extend(["-frames:v", "1"]);

@@ -1,13 +1,17 @@
-import { Slider, ListView } from "std-widgets.slint";
+import { Slider, ListView, Switch, SpinBox, Button } from "std-widgets.slint";
 
 export struct GameItem {
     title: string,
     meta: string,
+    header: string,  // Tagesüberschrift, nur beim ersten Spiel eines Tages gesetzt
+    favorites: bool, // die Favoriten-Liste statt eines echten Spiels
 }
 
 export struct EventItem {
     time: string,   // Spielzeit, z. B. 12:34 (leer bei Clips ohne Spielprotokoll)
     label: string,  // Kill, Doublekill, Dragon …
+    kind: int,      // Icon, siehe Icons.event
+    favorite: bool,
     path: string,   // Clip-Datei
     offset: float,  // Sekunden ab Clip-Beginn
     pos: float,     // 0…1 auf der Spiel-Zeitleiste
@@ -27,6 +31,20 @@ global Theme {
     out property <color> rec: #e5484d;
     out property <string> mono: "Cascadia Mono";
     out property <duration> quick: 150ms;
+}
+
+global Icons {
+    // Nummern wie event_kind() in main.rs
+    public pure function event(kind: int) -> image {
+        kind == 0 ? @image-url("icons/sword.svg")
+            : kind == 1 ? @image-url("icons/swords.svg")
+            : kind == 2 ? @image-url("icons/skull.svg")
+            : kind == 3 ? @image-url("icons/flame.svg")
+            : kind == 4 ? @image-url("icons/crown.svg")
+            : kind == 5 ? @image-url("icons/eye.svg")
+            : kind == 6 ? @image-url("icons/trophy.svg")
+            : @image-url("icons/film.svg")
+    }
 }
 
 component RecDot inherits Rectangle {
@@ -90,29 +108,41 @@ component GameRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    VerticalLayout {
+    HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        alignment: center;
-        spacing: 2px;
-        Text {
-            text: game.title;
-            font-size: 14px;
-            font-weight: 500;
-            color: Theme.text;
-            overflow: elide;
+        spacing: 10px;
+        if game.favorites: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/star-filled.svg");
+                width: 16px;
+                height: 16px;
+                colorize: Theme.text-2;
+            }
         }
-        Text {
-            text: game.meta;
-            font-size: 12px;
-            font-family: Theme.mono;
-            color: Theme.muted;
-            overflow: elide;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: game.title;
+                font-size: 14px;
+                font-weight: 500;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: game.meta;
+                font-size: 12px;
+                font-family: Theme.mono;
+                color: Theme.muted;
+                overflow: elide;
+            }
         }
     }
 }
 
-// Spielverlauf: eine Linie über die ganze Spieldauer, ein Punkt pro Highlight.
+// Spielverlauf: eine Linie über die ganze Spieldauer, ein Icon pro Highlight.
 component Timeline inherits VerticalLayout {
     in property <[EventItem]> events;
     in property <int> selected;
@@ -121,38 +151,52 @@ component Timeline inherits VerticalLayout {
 
     spacing: 4px;
     Rectangle {
-        height: 40px;
+        height: 52px;
         Rectangle {
-            y: parent.height - 13px;
+            y: parent.height - 15px;
             height: 2px;
             border-radius: 1px;
             background: Theme.raised;
         }
         for e[i] in root.events: Rectangle {
             property <bool> active: i == root.selected;
-            x: 12px + e.pos * (parent.width - 24px) - self.width / 2;
-            y: parent.height - 24px;
-            width: 24px;
-            height: 24px;
+            x: 14px + e.pos * (parent.width - 28px) - self.width / 2;
+            y: parent.height - 28px;
+            width: 28px;
+            height: 28px;
+            border-radius: 8px;
+            border-width: 2px;
+            border-color: Theme.page; // trennt nah beieinander liegende Events
+            background: active ? Theme.text : hit.has-hover ? Theme.pressed : Theme.raised;
+            animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             accessible-role: button;
             accessible-label: e.label + " " + e.time;
             accessible-action-default => { root.picked(i); }
 
-            Rectangle {
-                width: active || hit.has-hover ? 14px : 10px;
-                height: self.width;
-                border-radius: self.width / 2;
-                border-width: 2px;
-                border-color: Theme.page;
-                background: active ? Theme.text : hit.has-hover ? Theme.text-2 : Theme.muted;
-                animate width, background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            Image {
+                source: Icons.event(e.kind);
+                width: 16px;
+                height: 16px;
+                colorize: active ? Theme.page : hit.has-hover ? Theme.text : Theme.text-2;
+            }
+            if e.favorite: Rectangle {
+                x: parent.width - 8px;
+                y: -2px;
+                width: 10px;
+                height: 10px;
+                Image {
+                    source: @image-url("icons/star-filled.svg");
+                    width: 10px;
+                    height: 10px;
+                    colorize: Theme.text;
+                }
             }
             hit := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.picked(i); }
             }
             if active || hit.has-hover: Text {
-                y: -12px;
+                y: -18px;
                 x: (parent.width - self.width) / 2;
                 text: e.time == "" ? e.label : e.label + " · " + e.time;
                 font-size: 12px;
@@ -209,8 +253,15 @@ export component AppWindow inherits Window {
     in property <string> game-title;
     in property <string> game-meta;
     in property <string> game-length;
+    in property <bool> game-deletable;
     in property <[EventItem]> events;
     in-out property <int> selected-event: -1;
+
+    // Einstellungen
+    in-out property <bool> settings-open;
+    in-out property <bool> limit-enabled;
+    in-out property <int> limit-gb: 50;
+    in property <string> storage-used;
 
     // Player
     in property <image> frame;
@@ -218,6 +269,8 @@ export component AppWindow inherits Window {
     in-out property <float> position;
     in property <float> duration;
     in property <[float]> clip-marks; // Highlights im Clip, 0…1
+    out property <length> screen-width; // Player-Fläche, damit FFmpeg genau in dieser Größe dekodiert
+    out property <length> screen-height;
 
     callback select-game(int);
     callback select-event(int);
@@ -229,6 +282,10 @@ export component AppWindow inherits Window {
     callback remove(string);
     callback open-folder();
     callback reload(); // Spiele neu einlesen, ausgelöst aus dem Aufnahme-Thread
+    callback toggle-favorite(string);
+    callback delete-game();
+    callback open-settings();
+    callback apply-settings(bool, int);
 
     // Fenster ohne Windows-Rahmen
     callback drag-window();
@@ -255,6 +312,11 @@ export component AppWindow inherits Window {
                 root.copy(root.current.path);
                 return accept;
             }
+            if !e.modifiers.control && (e.text == "f" || e.text == "F") && root.has-event {
+                root.toggle-favorite(root.current.path);
+                return accept;
+            }
+            if e.text == Key.Escape && root.settings-open { root.settings-open = false; return accept; }
             reject
         }
 
@@ -323,6 +385,7 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 4px;
                         IconButton { icon: @image-url("icons/folder-open.svg"); label: "Clip-Ordner öffnen"; clicked => { root.open-folder(); } }
+                        IconButton { icon: @image-url("icons/settings.svg"); label: "Einstellungen"; clicked => { root.open-settings(); } }
                         Rectangle { width: 12px; }
                         IconButton { icon: @image-url("icons/minus.svg"); label: "Minimieren"; clicked => { root.minimize(); } }
                         IconButton { icon: @image-url("icons/square.svg"); label: root.zoomed ? "Wiederherstellen" : "Maximieren"; clicked => { root.toggle-maximize(); } }
@@ -357,19 +420,21 @@ export component AppWindow inherits Window {
                     background: Theme.deep;
                     VerticalLayout {
                         padding: 12px;
-                        spacing: 8px;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            Text {
-                                text: "Spiele";
-                                font-size: 13px;
-                                font-weight: 500;
-                                color: Theme.text-2;
-                            }
-                        }
                         ListView {
                             for game[i] in root.games: VerticalLayout {
                                 padding-bottom: 2px;
+                                // Tagesüberschrift: näher an den eigenen Spielen als am Tag davor
+                                if game.header != "": HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-top: i == 0 ? 4px : 20px;
+                                    padding-bottom: 6px;
+                                    Text {
+                                        text: game.header;
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        color: Theme.muted;
+                                    }
+                                }
                                 GameRow {
                                     game: game;
                                     selected: i == root.selected-game;
@@ -404,6 +469,11 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
+                        if root.game-deletable: IconButton {
+                            icon: @image-url("icons/trash.svg");
+                            label: "Spiel löschen (Favoriten bleiben)";
+                            clicked => { root.delete-game(); }
+                        }
                     }
 
                     // Player
@@ -413,6 +483,9 @@ export component AppWindow inherits Window {
                         border-radius: 12px;
                         clip: true;
                         background: #000000;
+                        init => { root.screen-width = self.width; root.screen-height = self.height; }
+                        changed width => { root.screen-width = self.width; }
+                        changed height => { root.screen-height = self.height; }
                         Image {
                             source: root.frame;
                             width: parent.width;
@@ -473,6 +546,12 @@ export component AppWindow inherits Window {
                             horizontal-alignment: center;
                         }
                         Rectangle { width: 8px; }
+                        IconButton {
+                            icon: root.current.favorite ? @image-url("icons/star-filled.svg") : @image-url("icons/star.svg");
+                            label: root.current.favorite ? "Aus Favoriten entfernen" : "Favorit, wird nie automatisch gelöscht (F)";
+                            enabled: root.has-event;
+                            clicked => { root.toggle-favorite(root.current.path); }
+                        }
                         IconButton { icon: @image-url("icons/copy.svg"); label: "Kopieren, für Discord (Strg+C)"; enabled: root.has-event; clicked => { root.copy(root.current.path); } }
                         IconButton { icon: @image-url("icons/folder.svg"); label: "Im Ordner zeigen"; enabled: root.has-event; clicked => { root.reveal(root.current.path); } }
                         IconButton { icon: @image-url("icons/trash.svg"); label: "In den Papierkorb"; enabled: root.has-event; clicked => { root.remove(root.current.path); } }
@@ -494,6 +573,82 @@ export component AppWindow inherits Window {
                             length: root.game-length;
                             picked(i) => { root.select-event(i); keys.focus(); }
                         }
+                    }
+                }
+            }
+        }
+
+        // Einstellungen als Dialog über dem Fenster
+        if root.settings-open: Rectangle {
+            background: #000000a0;
+            TouchArea { clicked => { root.settings-open = false; } } // Klick daneben schließt
+            Rectangle {
+                width: 420px;
+                height: dialog.preferred-height;
+                border-radius: 16px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                TouchArea { } // Klicks im Dialog nicht nach außen durchreichen
+                dialog := VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    Text {
+                        text: "Einstellungen";
+                        font-size: 18px;
+                        font-weight: 500;
+                        color: Theme.text;
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            Text {
+                                text: "Speicherlimit";
+                                font-size: 14px;
+                                font-weight: 500;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Switch { checked <=> root.limit-enabled; }
+                        }
+                        Text {
+                            text: "Wird das Limit überschritten, löscht Clipr die ältesten Clips endgültig. Favoriten und der neueste Clip bleiben immer.";
+                            font-size: 13px;
+                            color: Theme.text-2;
+                            wrap: word-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        SpinBox {
+                            width: 140px;
+                            minimum: 1;
+                            maximum: 2000;
+                            value <=> root.limit-gb;
+                            enabled: root.limit-enabled;
+                        }
+                        Text {
+                            text: "GB";
+                            font-size: 14px;
+                            color: root.limit-enabled ? Theme.text : Theme.muted;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.storage-used;
+                            font-size: 12px;
+                            font-family: Theme.mono;
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Button { text: "Abbrechen"; clicked => { root.settings-open = false; } }
+                        Button { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb); } }
                     }
                 }
             }
