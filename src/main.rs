@@ -1,4 +1,4 @@
-//! Thorium: nimmt League of Legends im Hintergrund auf und speichert Highlights automatisch als MP4.
+//! Clipr: nimmt League of Legends im Hintergrund auf und speichert Highlights automatisch als MP4.
 //!
 //! FFmpeg nimmt Bild (ddagrab + NVENC) in einen 60-s-Ringpuffer aus 2-s-Segmenten auf.
 //! Diese App liefert den Spielsound (WASAPI-Loopback), liest die League Live Client API
@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
@@ -15,7 +16,6 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -179,9 +179,27 @@ fn start_recorder(buffer: &Path) -> std::io::Result<Child> {
         .args(["-f", "lavfi", "-i", "ddagrab=framerate=60"])
         .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])
         .args(["-map", "0:v", "-map", "1:a"])
-        .args(["-c:v", "hevc_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "25", "-b:v", "0"])
+        .args([
+            "-c:v",
+            "hevc_nvenc",
+            "-preset",
+            "p4",
+            "-rc",
+            "vbr",
+            "-cq",
+            "25",
+            "-b:v",
+            "0",
+        ])
         .args(["-g", "120", "-c:a", "aac", "-b:a", "160k"])
-        .args(["-f", "segment", "-segment_time", SEGMENT_SECS, "-segment_wrap", RING_SEGMENTS])
+        .args([
+            "-f",
+            "segment",
+            "-segment_time",
+            SEGMENT_SECS,
+            "-segment_wrap",
+            RING_SEGMENTS,
+        ])
         .args(["-reset_timestamps", "1"])
         .arg(buffer.join("seg%02d.ts"))
         .stdin(Stdio::piped())
@@ -203,7 +221,10 @@ fn pump_audio(mut out: impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = device.get_iaudioclient()?;
     let format = wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, SAMPLE_RATE, 2, None);
     let (_, min_period) = client.get_device_period()?;
-    let mode = wasapi::StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: min_period * 10 };
+    let mode = wasapi::StreamMode::PollingShared {
+        autoconvert: true,
+        buffer_duration_hns: min_period * 10,
+    };
     // Capture auf einem Render-Gerät = Loopback.
     client.initialize_client(&format, wasapi::Direction::Capture, mode, None)?;
     let capture = client.get_audiocaptureclient()?;
@@ -237,14 +258,22 @@ fn pump_audio(mut out: impl Write) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Segmente, die bis `start` oder später geschrieben wurden, in Aufnahme-Reihenfolge.
-fn segments_since(mut segs: Vec<(PathBuf, SystemTime)>, start: SystemTime) -> Vec<(PathBuf, SystemTime)> {
+fn segments_since(
+    mut segs: Vec<(PathBuf, SystemTime)>,
+    start: SystemTime,
+) -> Vec<(PathBuf, SystemTime)> {
     segs.retain(|(_, modified)| *modified >= start);
     segs.sort_by_key(|(_, modified)| *modified);
     segs
 }
 
 /// Speichert den Clip und liefert Pfad und Startzeitpunkt (für die Position der Events im Clip).
-fn save_clip(buffer: &Path, clips: &Path, start: SystemTime, label: &str) -> std::io::Result<(PathBuf, SystemTime)> {
+fn save_clip(
+    buffer: &Path,
+    clips: &Path,
+    start: SystemTime,
+    label: &str,
+) -> std::io::Result<(PathBuf, SystemTime)> {
     let segs = fs::read_dir(buffer)?
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|x| x == "ts"))
@@ -252,25 +281,51 @@ fn save_clip(buffer: &Path, clips: &Path, start: SystemTime, label: &str) -> std
         .collect();
     let segs = segments_since(segs, start);
     // Ein Segment wird beim Abschließen geschrieben: sein Inhalt beginnt eine Segmentlänge vorher.
-    let clip_start = segs.first().ok_or_else(|| std::io::Error::other("keine Aufnahme im Puffer"))?.1
+    let clip_start = segs
+        .first()
+        .ok_or_else(|| std::io::Error::other("keine Aufnahme im Puffer"))?
+        .1
         - Duration::from_secs(SEGMENT_SECS.parse().unwrap_or(2));
-    let list: String = segs.iter().map(|(p, _)| format!("file '{}'\n", p.display())).collect();
+    let list: String = segs
+        .iter()
+        .map(|(p, _)| format!("file '{}'\n", p.display()))
+        .collect();
     let list_file = buffer.join("clip.txt");
     fs::write(&list_file, list)?;
 
     let out = clips.join(format!("{}_{label}.mp4", local_timestamp()));
     let status = ffmpeg()
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+        ])
         .arg(&list_file)
         .args(["-c", "copy", "-movflags", "+faststart"])
         .arg(&out)
         .status()?;
     if !status.success() {
-        return Err(std::io::Error::other(format!("ffmpeg concat fehlgeschlagen ({status})")));
+        return Err(std::io::Error::other(format!(
+            "ffmpeg concat fehlgeschlagen ({status})"
+        )));
     }
     // Vorschaubild vom Highlight-Moment (kurz vor dem Nachlauf). Fehlt es, zeigt die UI eine leere Fläche.
     let _ = ffmpeg()
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-sseof", "-6", "-i"])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-sseof",
+            "-6",
+            "-i",
+        ])
         .arg(&out)
         .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5"])
         .arg(out.with_extension("jpg"))
@@ -334,7 +389,10 @@ fn load_games(clips: &Path) -> Vec<GameLog> {
     games.retain(|g| !g.events.is_empty());
     games.sort_by(|a, b| b.id.cmp(&a.id));
 
-    let known: std::collections::HashSet<&str> = games.iter().flat_map(|g| g.events.iter().map(|e| e.clip.as_str())).collect();
+    let known: std::collections::HashSet<&str> = games
+        .iter()
+        .flat_map(|g| g.events.iter().map(|e| e.clip.as_str()))
+        .collect();
     let mut loose: Vec<String> = fs::read_dir(clips)
         .into_iter()
         .flatten()
@@ -345,9 +403,17 @@ fn load_games(clips: &Path) -> Vec<GameLog> {
     if !loose.is_empty() {
         let events = loose
             .into_iter()
-            .map(|clip| LoggedEvent { game_time: 0.0, label: describe(clip.trim_end_matches(".mp4")).0, clip, offset: 0.0 })
+            .map(|clip| LoggedEvent {
+                game_time: 0.0,
+                label: describe(clip.trim_end_matches(".mp4")).0,
+                clip,
+                offset: 0.0,
+            })
             .collect();
-        games.push(GameLog { events, ..Default::default() });
+        games.push(GameLog {
+            events,
+            ..Default::default()
+        });
     }
     games
 }
@@ -364,7 +430,11 @@ fn game_title(g: &GameLog) -> String {
 
 fn game_meta(g: &GameLog) -> String {
     let n = g.events.len();
-    let count = if n == 1 { "1 Highlight".to_string() } else { format!("{n} Highlights") };
+    let count = if n == 1 {
+        "1 Highlight".to_string()
+    } else {
+        format!("{n} Highlights")
+    };
     if g.id.is_empty() {
         return count;
     }
@@ -377,9 +447,10 @@ fn describe(stem: &str) -> (String, String) {
     let mut parts = stem.splitn(3, '_');
     let (date, time, label) = (parts.next(), parts.next(), parts.next());
     match (date.map(|d| d.split('-').collect::<Vec<_>>()), time, label) {
-        (Some(d), Some(t), Some(label)) if d.len() == 3 && t.len() >= 5 => {
-            (label.to_string(), format!("{}.{}.{} · {}", d[2], d[1], d[0], t[..5].replace('-', ":")))
-        }
+        (Some(d), Some(t), Some(label)) if d.len() == 3 && t.len() >= 5 => (
+            label.to_string(),
+            format!("{}.{}.{} · {}", d[2], d[1], d[0], t[..5].replace('-', ":")),
+        ),
         _ => (stem.to_string(), String::new()),
     }
 }
@@ -391,7 +462,9 @@ fn wide(path: &Path) -> Vec<u16> {
 /// Legt die Datei so in die Zwischenablage wie „Kopieren“ im Explorer, damit Strg+V in Discord sie hochlädt.
 fn copy_file_to_clipboard(path: &Path) -> windows::core::Result<()> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
-    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
     use windows::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::Win32::System::Ole::CF_HDROP;
     use windows::Win32::UI::Shell::DROPFILES;
@@ -408,7 +481,8 @@ fn copy_file_to_clipboard(path: &Path) -> windows::core::Result<()> {
         let _ = GlobalUnlock(mem);
 
         OpenClipboard(None)?;
-        let result = EmptyClipboard().and_then(|_| SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(mem.0))));
+        let result =
+            EmptyClipboard().and_then(|_| SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(mem.0))));
         let _ = CloseClipboard();
         if result.is_err() {
             let _ = GlobalFree(Some(mem)); // gehört nur bei Erfolg der Zwischenablage
@@ -419,12 +493,17 @@ fn copy_file_to_clipboard(path: &Path) -> windows::core::Result<()> {
 
 /// In den Papierkorb statt endgültig löschen.
 fn recycle(paths: &[PathBuf]) -> bool {
-    use windows::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
-    let mut from: Vec<u16> = paths.iter().flat_map(|p| {
-        let mut w = wide(p);
-        w.pop();
-        w
-    }).collect();
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    let mut from: Vec<u16> = paths
+        .iter()
+        .flat_map(|p| {
+            let mut w = wide(p);
+            w.pop();
+            w
+        })
+        .collect();
     from.push(0);
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
@@ -440,7 +519,9 @@ fn kill_children_on_exit() {
     use windows::Win32::System::JobObjects::*;
     use windows::Win32::System::Threading::GetCurrentProcess;
     unsafe {
-        let Ok(job) = CreateJobObjectW(None, None) else { return };
+        let Ok(job) = CreateJobObjectW(None, None) else {
+            return;
+        };
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         let _ = SetInformationJobObject(
@@ -478,11 +559,16 @@ enum Update {
 
 /// Läuft im Hintergrund-Thread: wartet auf League, nimmt auf und speichert Highlights.
 fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
-    let buffer = std::env::temp_dir().join("thorium-buffer");
+    let buffer = std::env::temp_dir().join("clipr-buffer");
     // Die API läuft nur lokal mit Riots selbstsigniertem Zertifikat.
     // shortcut: Prüfung aus statt riotgames.pem zu pinnen, okay solange nur 127.0.0.1 angefragt wird.
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).disable_verification(true).build())
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .disable_verification(true)
+                .build(),
+        )
         .timeout_global(Some(Duration::from_secs(2)))
         .build()
         .into();
@@ -491,23 +577,40 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
     let mut watcher = Watcher::default();
     let mut pending: Option<Pending> = None;
     let mut log: Option<GameLog> = None;
-    let save = |log: &mut Option<GameLog>, p: Pending| match save_clip(&buffer, &clips, p.start, &p.label) {
-        Ok((path, clip_start)) => {
-            if let Some(log) = log.as_mut() {
-                let clip = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                for (at, game_time, label) in p.events {
-                    let offset = at.duration_since(clip_start).unwrap_or_default().as_secs_f64();
-                    log.events.push(LoggedEvent { game_time, label, clip: clip.clone(), offset });
+    let save =
+        |log: &mut Option<GameLog>, p: Pending| match save_clip(&buffer, &clips, p.start, &p.label)
+        {
+            Ok((path, clip_start)) => {
+                if let Some(log) = log.as_mut() {
+                    let clip = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    for (at, game_time, label) in p.events {
+                        let offset = at
+                            .duration_since(clip_start)
+                            .unwrap_or_default()
+                            .as_secs_f64();
+                        log.events.push(LoggedEvent {
+                            game_time,
+                            label,
+                            clip: clip.clone(),
+                            offset,
+                        });
+                    }
+                    write_log(&clips, log);
                 }
-                write_log(&clips, log);
+                notify(Update::Saved(p.label));
             }
-            notify(Update::Saved(p.label));
-        }
-        Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
-    };
+            Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
+        };
 
     loop {
-        let game = agent.get(API).call().and_then(|mut r| r.body_mut().read_json::<Game>());
+        let game = agent
+            .get(API)
+            .call()
+            .and_then(|mut r| r.body_mut().read_json::<Game>());
         match game {
             Ok(game) => {
                 if recorder.is_none() {
@@ -515,11 +618,16 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                         Ok(child) => {
                             recorder = Some(child);
                             watcher = Watcher::default();
-                            log = Some(GameLog { id: local_timestamp(), ..Default::default() });
+                            log = Some(GameLog {
+                                id: local_timestamp(),
+                                ..Default::default()
+                            });
                             notify(Update::Recording(true));
                         }
                         Err(e) => {
-                            notify(Update::Error(format!("FFmpeg startet nicht, ist es installiert? ({e})")));
+                            notify(Update::Error(format!(
+                                "FFmpeg startet nicht, ist es installiert? ({e})"
+                            )));
                             return;
                         }
                     }
@@ -530,13 +638,22 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                         log.champion = my_champion(&game);
                     }
                     if let Some(end) = game.events.list.iter().find(|e| e.event_name == "GameEnd") {
-                        log.result = if end.result == "Win" { "Sieg" } else { "Niederlage" }.into();
+                        log.result = if end.result == "Win" {
+                            "Sieg"
+                        } else {
+                            "Niederlage"
+                        }
+                        .into();
                     }
                 }
                 for (ago, label) in watcher.poll(&game) {
                     let now = Instant::now();
                     let at = SystemTime::now() - ago;
-                    let event = (at, game.game_data.game_time - ago.as_secs_f64(), label.clone());
+                    let event = (
+                        at,
+                        game.game_data.game_time - ago.as_secs_f64(),
+                        label.clone(),
+                    );
                     match &mut pending {
                         // Kill → Doublekill → Ace: ein Clip statt drei.
                         Some(p) if p.first.elapsed() < MAX_MERGE => {
@@ -574,7 +691,10 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                 }
             }
         }
-        if pending.as_ref().is_some_and(|p| Instant::now() >= p.deadline) {
+        if pending
+            .as_ref()
+            .is_some_and(|p| Instant::now() >= p.deadline)
+        {
             save(&mut log, pending.take().unwrap());
         }
         thread::sleep(Duration::from_secs(1));
@@ -607,20 +727,30 @@ struct App {
 
 impl App {
     fn window(&self) -> AppWindow {
-        self.window.upgrade().expect("Fenster lebt so lange wie die App")
+        self.window
+            .upgrade()
+            .expect("Fenster lebt so lange wie die App")
     }
 
     /// Spiele neu einlesen und die Auswahl möglichst behalten.
     fn reload(self: &Rc<Self>) {
         let games = load_games(&self.clips);
         let w = self.window();
-        w.set_games(Rc::new(slint::VecModel::from(
-            games
-                .iter()
-                .map(|g| GameItem { title: game_title(g).into(), meta: describe(&format!("{}_x", g.id)).1.into() })
-                .collect::<Vec<_>>(),
-        )).into());
-        let keep = w.get_selected_game().clamp(0, games.len().saturating_sub(1) as i32);
+        w.set_games(
+            Rc::new(slint::VecModel::from(
+                games
+                    .iter()
+                    .map(|g| GameItem {
+                        title: game_title(g).into(),
+                        meta: describe(&format!("{}_x", g.id)).1.into(),
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+            .into(),
+        );
+        let keep = w
+            .get_selected_game()
+            .clamp(0, games.len().saturating_sub(1) as i32);
         self.state.borrow_mut().games = games;
         self.select_game(keep, false);
     }
@@ -628,24 +758,42 @@ impl App {
     fn select_game(self: &Rc<Self>, index: i32, reset: bool) {
         let w = self.window();
         let state = self.state.borrow();
-        let Some(game) = state.games.get(index as usize) else { return };
+        let Some(game) = state.games.get(index as usize) else {
+            return;
+        };
         w.set_selected_game(index);
         w.set_game_title(game_title(game).into());
         w.set_game_meta(game_meta(game).into());
         // Ohne Spielprotokoll gibt es keine Spielzeit: dann die Clips gleichmäßig auf der Leiste verteilen.
         let timed = game.length > 0.0;
-        w.set_game_length(if timed { clock(game.length) } else { String::new() }.into());
+        w.set_game_length(
+            if timed {
+                clock(game.length)
+            } else {
+                String::new()
+            }
+            .into(),
+        );
         let n = game.events.len() as f64;
         let events: Vec<EventItem> = game
             .events
             .iter()
             .enumerate()
             .map(|(i, e)| EventItem {
-                time: if timed { clock(e.game_time) } else { String::new() }.into(),
+                time: if timed {
+                    clock(e.game_time)
+                } else {
+                    String::new()
+                }
+                .into(),
                 label: e.label.clone().into(),
                 path: self.clips.join(&e.clip).to_string_lossy().as_ref().into(),
                 offset: e.offset as f32,
-                pos: if timed { (e.game_time / game.length).clamp(0.0, 1.0) } else { (i as f64 + 0.5) / n } as f32,
+                pos: if timed {
+                    (e.game_time / game.length).clamp(0.0, 1.0)
+                } else {
+                    (i as f64 + 0.5) / n
+                } as f32,
             })
             .collect();
         let count = events.len() as i32;
@@ -664,7 +812,12 @@ impl App {
         let mut state = self.state.borrow_mut();
         state.playback = None;
         w.set_playing(false);
-        let Some(event) = state.games.get(w.get_selected_game() as usize).and_then(|g| g.events.get(index as usize)).cloned() else {
+        let Some(event) = state
+            .games
+            .get(w.get_selected_game() as usize)
+            .and_then(|g| g.events.get(index as usize))
+            .cloned()
+        else {
             w.set_frame(Default::default());
             w.set_duration(0.0);
             w.set_position(0.0);
@@ -697,7 +850,9 @@ impl App {
         let w = self.window();
         let mut state = self.state.borrow_mut();
         state.playback = None; // alte Wiedergabe stoppen, bevor die neue startet
-        let Some((path, info)) = &state.clip else { return };
+        let Some((path, info)) = &state.clip else {
+            return;
+        };
         w.set_position(from as f32);
         let weak = self.window.clone();
         let on_frame = move |img: slint::Image, pos: f64| {
@@ -751,7 +906,9 @@ fn round_corners(window: &AppWindow) {
 }
 
 fn try_round_corners(weak: slint::Weak<AppWindow>, tries_left: u32) {
-    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
     slint::Timer::single_shot(Duration::from_millis(50), move || {
         match weak.upgrade().and_then(|w| hwnd(&w)) {
             Some(hwnd) => {
@@ -773,7 +930,13 @@ fn try_round_corners(weak: slint::Weak<AppWindow>, tries_left: u32) {
 
 fn hwnd(window: &AppWindow) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match window.window().window_handle().window_handle().ok()?.as_raw() {
+    match window
+        .window()
+        .window_handle()
+        .window_handle()
+        .ok()?
+        .as_raw()
+    {
         RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
         _ => None,
     }
@@ -787,18 +950,29 @@ fn native_frame_drag(window: &AppWindow, hit_test: usize) {
     let Some(hwnd) = hwnd(window) else { return };
     unsafe {
         let _ = ReleaseCapture();
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(hit_test)), Some(LPARAM(0)));
+        SendMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            Some(WPARAM(hit_test)),
+            Some(LPARAM(0)),
+        );
     }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
     kill_children_on_exit();
-    let clips = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Videos").join("Thorium");
+    let clips = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
+        .join("Videos")
+        .join("Clipr");
     let _ = fs::create_dir_all(&clips);
 
     let window = AppWindow::new()?;
     let tray = Tray::new()?;
-    let app = Rc::new(App { window: window.as_weak(), clips: clips.clone(), state: RefCell::default() });
+    let app = Rc::new(App {
+        window: window.as_weak(),
+        clips: clips.clone(),
+        state: RefCell::default(),
+    });
     app.reload();
 
     let a = app.clone();
@@ -813,7 +987,9 @@ fn main() -> Result<(), slint::PlatformError> {
         a.play_from(pos as f64, playing);
     });
     window.on_reveal(|path| {
-        let _ = Command::new("explorer").raw_arg(format!("/select,\"{path}\"")).spawn();
+        let _ = Command::new("explorer")
+            .raw_arg(format!("/select,\"{path}\""))
+            .spawn();
     });
     let dir = clips.clone();
     window.on_open_folder(move || {
@@ -831,10 +1007,20 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_remove(move |path| {
         a.stop(); // FFmpeg hält die Datei offen, solange sie läuft
         let mp4 = PathBuf::from(path.as_str());
-        let files: Vec<PathBuf> = [mp4.clone(), mp4.with_extension("jpg")].into_iter().filter(|p| p.exists()).collect();
+        let files: Vec<PathBuf> = [mp4.clone(), mp4.with_extension("jpg")]
+            .into_iter()
+            .filter(|p| p.exists())
+            .collect();
         let ok = recycle(&files);
         a.reload();
-        show_notice(&a.window(), if ok { "In den Papierkorb verschoben" } else { "Löschen fehlgeschlagen" });
+        show_notice(
+            &a.window(),
+            if ok {
+                "In den Papierkorb verschoben"
+            } else {
+                "Löschen fehlgeschlagen"
+            },
+        );
     });
     let a = app.clone();
     window.window().on_close_requested(move || {
@@ -861,7 +1047,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = weak.upgrade_in_event_loop(move |w| match update {
                 Update::Recording(on) => {
                     w.set_recording(on);
-                    w.set_status(if on { "Aufnahme läuft" } else { "Wartet auf ein League-Spiel" }.into());
+                    w.set_status(
+                        if on {
+                            "Aufnahme läuft"
+                        } else {
+                            "Wartet auf ein League-Spiel"
+                        }
+                        .into(),
+                    );
                     if let Some(t) = tray_weak.upgrade() {
                         t.set_recording(on);
                     }
@@ -953,7 +1146,12 @@ mod tests {
     #[test]
     fn finds_own_highlights_only() {
         let game: Game = serde_json::from_str(SAMPLE).unwrap();
-        let labels: Vec<_> = game.events.list.iter().filter_map(|e| highlight(e, &game)).collect();
+        let labels: Vec<_> = game
+            .events
+            .list
+            .iter()
+            .filter_map(|e| highlight(e, &game))
+            .collect();
         assert_eq!(labels, ["Kill", "Doublekill", "Dragon", "Sieg"]);
     }
 
@@ -961,9 +1159,18 @@ mod tests {
     fn watcher_skips_history_then_reports_new() {
         let mut game: Game = serde_json::from_str(SAMPLE).unwrap();
         let mut w = Watcher::default();
-        assert!(w.poll(&game).is_empty(), "alte Events beim Einstieg ignorieren");
+        assert!(
+            w.poll(&game).is_empty(),
+            "alte Events beim Einstieg ignorieren"
+        );
         assert!(w.poll(&game).is_empty(), "nichts doppelt melden");
-        game.events.list.push(Event { event_id: 7, event_name: "ChampionKill".into(), event_time: 139.0, killer_name: "Jonas".into(), ..Default::default() });
+        game.events.list.push(Event {
+            event_id: 7,
+            event_name: "ChampionKill".into(),
+            event_time: 139.0,
+            killer_name: "Jonas".into(),
+            ..Default::default()
+        });
         let hits = w.poll(&game);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0], (Duration::from_secs(2), "Kill".to_string()));
@@ -973,7 +1180,7 @@ mod tests {
     #[test]
     #[ignore]
     fn records_and_saves_a_clip() {
-        let dir = std::env::temp_dir().join("thorium-smoke");
+        let dir = std::env::temp_dir().join("clipr-smoke");
         let buffer = dir.join("buffer");
         fs::create_dir_all(&dir).unwrap();
         let start = SystemTime::now();
@@ -981,29 +1188,44 @@ mod tests {
         thread::sleep(Duration::from_secs(7));
         let (clip, _) = save_clip(&buffer, &dir, start, "Smoke").unwrap();
         let _ = child.kill();
-        assert!(fs::metadata(&clip).unwrap().len() > 100_000, "Clip zu klein: {}", clip.display());
+        let _ = child.wait();
+        assert!(
+            fs::metadata(&clip).unwrap().len() > 100_000,
+            "Clip zu klein: {}",
+            clip.display()
+        );
     }
 
     /// Echte Zwischenablage und echter Papierkorb: `cargo test -- --ignored`
     #[test]
     #[ignore]
     fn copies_and_recycles_files() {
-        let file = std::env::temp_dir().join("thorium-clipboard-test.mp4");
+        let file = std::env::temp_dir().join("clipr-clipboard-test.mp4");
         fs::write(&file, b"test").unwrap();
         copy_file_to_clipboard(&file).unwrap();
         let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-Clipboard -Format FileDropList"])
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-Clipboard -Format FileDropList",
+            ])
             .output()
             .unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).contains("thorium-clipboard-test.mp4"));
-        assert!(recycle(&[file.clone()]));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("clipr-clipboard-test.mp4"));
+        assert!(recycle(std::slice::from_ref(&file)));
         assert!(!file.exists());
     }
 
     #[test]
     fn describes_clip_names() {
-        assert_eq!(describe("2026-11-27_21-30-05_Pentakill"), ("Pentakill".into(), "27.11.2026 · 21:30".into()));
-        assert_eq!(describe("eigenes-video"), ("eigenes-video".into(), String::new()));
+        assert_eq!(
+            describe("2026-11-27_21-30-05_Pentakill"),
+            ("Pentakill".into(), "27.11.2026 · 21:30".into())
+        );
+        assert_eq!(
+            describe("eigenes-video"),
+            ("eigenes-video".into(), String::new())
+        );
     }
 
     #[test]
@@ -1020,31 +1242,53 @@ mod tests {
     fn formats_game_clock_and_titles() {
         assert_eq!(clock(754.9), "12:34");
         assert_eq!(clock(5.0), "0:05");
-        let mut g = GameLog { id: "2026-11-27_21-03-10".into(), length: 1930.0, ..Default::default() };
+        let mut g = GameLog {
+            id: "2026-11-27_21-03-10".into(),
+            length: 1930.0,
+            ..Default::default()
+        };
         assert_eq!(game_title(&g), "League-Spiel");
         g.champion = "Ahri".into();
         g.result = "Sieg".into();
         assert_eq!(game_title(&g), "Ahri · Sieg");
-        g.events.push(LoggedEvent { game_time: 1.0, label: "Kill".into(), clip: "a.mp4".into(), offset: 15.0 });
+        g.events.push(LoggedEvent {
+            game_time: 1.0,
+            label: "Kill".into(),
+            clip: "a.mp4".into(),
+            offset: 15.0,
+        });
         assert_eq!(game_meta(&g), "27.11.2026 · 21:03 · 32:10 · 1 Highlight");
     }
 
     #[test]
     fn loads_games_and_loose_clips() {
-        let dir = std::env::temp_dir().join("thorium-library-test");
+        let dir = std::env::temp_dir().join("clipr-library-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        for name in ["2026-11-27_21-10-00_Kill.mp4", "2026-11-27_21-20-00_Ace.mp4", "2026-01-01_10-00-00_Alt.mp4"] {
+        for name in [
+            "2026-11-27_21-10-00_Kill.mp4",
+            "2026-11-27_21-20-00_Ace.mp4",
+            "2026-01-01_10-00-00_Alt.mp4",
+        ] {
             fs::write(dir.join(name), b"").unwrap();
         }
-        let ev = |t: f64, l: &str, c: &str| LoggedEvent { game_time: t, label: l.into(), clip: c.into(), offset: 15.0 };
+        let ev = |t: f64, l: &str, c: &str| LoggedEvent {
+            game_time: t,
+            label: l.into(),
+            clip: c.into(),
+            offset: 15.0,
+        };
         let log = GameLog {
             id: "2026-11-27_21-03-10".into(),
             champion: "Ahri".into(),
             result: "Sieg".into(),
             length: 1900.0,
             // unsortiert und mit einem Clip, der inzwischen gelöscht wurde
-            events: vec![ev(900.0, "Ace", "2026-11-27_21-20-00_Ace.mp4"), ev(300.0, "Kill", "2026-11-27_21-10-00_Kill.mp4"), ev(400.0, "Weg", "weg.mp4")],
+            events: vec![
+                ev(900.0, "Ace", "2026-11-27_21-20-00_Ace.mp4"),
+                ev(300.0, "Kill", "2026-11-27_21-10-00_Kill.mp4"),
+                ev(400.0, "Weg", "weg.mp4"),
+            ],
         };
         write_log(&dir, &log);
 

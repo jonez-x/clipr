@@ -1,0 +1,61 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish a release. The asset name stays the same across versions, so
+# https://github.com/jonez-x/clipr/releases/latest/download/clipr-windows-x64.zip always points to the newest build.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} doesn't match Cargo.toml version $version" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - run: cargo build --release --locked
+
+      - name: Bundle with FFmpeg
+        run: |
+          # shortcut: always takes the newest BtbN GPL build, pin a release once builds must be reproducible
+          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip ffmpeg
+          $ffmpeg = Get-ChildItem ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          # Clipr can't record without these, so fail here instead of shipping a broken build
+          if (-not (& $ffmpeg.FullName -hide_banner -filters | Select-String ddagrab)) { throw "FFmpeg build lacks ddagrab" }
+          if (-not (& $ffmpeg.FullName -hide_banner -encoders | Select-String hevc_nvenc)) { throw "FFmpeg build lacks hevc_nvenc" }
+
+          $dir = New-Item -ItemType Directory dist/clipr
+          Copy-Item target/release/clipr.exe, $ffmpeg.FullName, (Join-Path $ffmpeg.DirectoryName ffprobe.exe), LICENSE, README.md $dir
+          Copy-Item (Join-Path $ffmpeg.Directory.Parent.FullName LICENSE.txt) (Join-Path $dir FFMPEG-LICENSE.txt)
+          "FFmpeg build from https://github.com/BtbN/FFmpeg-Builds (GPL). Source code: https://github.com/FFmpeg/FFmpeg" |
+            Out-File (Join-Path $dir FFMPEG-SOURCE.txt) -Encoding utf8
+
+          Compress-Archive "$dir/*" dist/clipr-windows-x64.zip
+          (Get-FileHash dist/clipr-windows-x64.zip -Algorithm SHA256).Hash.ToLower() + "  clipr-windows-x64.zip" |
+            Out-File dist/clipr-windows-x64.zip.sha256 -Encoding ascii
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Release notes come from this version's section in CHANGELOG.md
+          $changelog = Get-Content CHANGELOG.md -Raw
+          $notes = [regex]::Match($changelog, "(?s)## \[$([regex]::Escape($env:VERSION))\][^\n]*\n(.*?)(?=\n## \[|\n\[)").Groups[1].Value.Trim()
+          if (-not $notes) { throw "No CHANGELOG.md section for $env:VERSION" }
+          $notes | Out-File notes.md -Encoding utf8
+          gh release create "${{ github.ref_name }}" dist/clipr-windows-x64.zip dist/clipr-windows-x64.zip.sha256 `
+            --title "Clipr ${{ github.ref_name }}" --notes-file notes.md

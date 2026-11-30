@@ -1,33 +1,90 @@
-# Thorium
+<div align="center">
 
-Ultra-leichter Auto-Clip-Recorder für League of Legends unter Windows. Komplett frei: keine Paywall, keine Cloud, keine Werbung.
+# Clipr
 
-Thorium läuft im Tray, nimmt während eines Spiels die letzten 60 Sekunden auf und speichert Highlights automatisch als MP4: eigene Kills, Double- bis Pentakills, Aces, Drachen/Baron/Herald und Siege. Die Clips landen in `Videos\Thorium` und lassen sich in der App abspielen, als Datei kopieren (Strg+V in Discord) oder löschen.
+**Ultra-lightweight, open-source auto-clip recorder for League of Legends.**
+No paywall. No cloud. No ads. No account.
 
-## Voraussetzungen
+[![CI](https://github.com/jonez-x/clipr/actions/workflows/ci.yml/badge.svg)](https://github.com/jonez-x/clipr/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/jonez-x/clipr?sort=semver)](https://github.com/jonez-x/clipr/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/jonez-x/clipr/total)](https://github.com/jonez-x/clipr/releases)
+[![License: GPL-3.0](https://img.shields.io/github/license/jonez-x/clipr)](LICENSE)
 
-- Windows 10 (2004+) oder 11
-- NVIDIA-Grafikkarte (NVENC); AMD und Intel folgen
-- [FFmpeg](https://ffmpeg.org/) im `PATH`, z. B. `winget install Gyan.FFmpeg`
+</div>
 
-## Bauen
+Clipr sits in your system tray and keeps the last 60 seconds of your game in a rolling buffer. When you get a kill, a multikill, an ace, an objective or a win, it saves that moment as an MP4. No hotkey needed. Afterwards you can watch every highlight on a timeline of the match and share it to Discord with one click.
 
-Rust (GNU-Toolchain) und MinGW, z. B. per winget:
+## Features
+
+- **Automatic highlights:** kills, double to penta kills, aces, Dragon/Baron/Herald and victories, detected through Riot's official Live Client Data API
+- **Light on resources:** around 30 MB of RAM, the GPU does the encoding (NVENC), and saving a clip is a lossless remux that takes under a second
+- **Match timeline:** every game gets a timeline with one marker per highlight, plus a built-in player
+- **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V
+- **Anti-cheat friendly:** Clipr never injects into or reads from the game process. It captures the screen through the Windows Desktop Duplication API.
+- **Local only:** clips stay in `Videos\Clipr`. No telemetry, no uploads.
+
+## Install
+
+1. Download `clipr-windows-x64.zip` from the [latest release](https://github.com/jonez-x/clipr/releases/latest).
+2. Extract it anywhere and run `clipr.exe`. FFmpeg is included.
+3. Play League. The tray icon turns red while Clipr is recording.
+
+**Requirements:** Windows 10 (version 2004 or later) or Windows 11, and an NVIDIA GPU with NVENC. AMD and Intel support is on the [roadmap](#roadmap).
+
+> [!TIP]
+> Run League in **borderless** mode. Exclusive fullscreen can stop screen capture on some systems.
+
+## Usage
+
+| Action | How |
+|---|---|
+| Open the clip library | Left-click the tray icon |
+| Play or pause | <kbd>Space</kbd> or click the video |
+| Previous or next highlight | <kbd>←</kbd> / <kbd>→</kbd> |
+| Copy the clip for Discord | <kbd>Ctrl</kbd>+<kbd>C</kbd>, then paste in Discord |
+| Quit | Right-click the tray icon → *Beenden* |
+
+The interface is currently in German. Translations are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## How it works
+
+FFmpeg captures the screen with `ddagrab` and encodes on the GPU into 2-second segments, forming a 60-second ring buffer. Clipr supplies the game audio through WASAPI loopback, polls the League client's local API once per second, and stitches the matching segments into a clip without re-encoding. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Roadmap
+
+- [ ] Installer and in-app updates
+- [ ] AMD (AMF) and Intel (Quick Sync) encoders
+- [ ] Start with Windows
+- [ ] Microphone track
+- [ ] Settings (clip length, quality, which events to clip)
+- [ ] English UI and translations
+- [ ] More games
+
+Have an idea? [Open a feature request](https://github.com/jonez-x/clipr/issues/new?template=feature_request.yml).
+
+## Build from source
+
+You need Rust (stable) and FFmpeg on your `PATH`:
 
 ```powershell
-winget install Rustlang.Rustup BrechtSanders.WinLibs.POSIX.UCRT
-rustup default stable-x86_64-pc-windows-gnu
+winget install Rustlang.Rustup Gyan.FFmpeg
 cargo build --release
 ```
 
-Die App liegt dann in `target\release\thorium.exe`.
+The binary is `target\release\clipr.exe`. The full development setup, including the GNU toolchain, is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Tests: `cargo test`. Die Tests mit echter Aufnahme, Zwischenablage und Papierkorb laufen mit `cargo test -- --ignored`.
+## Contributing
 
-## Wie es funktioniert
+Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
-Siehe [CONCEPT.md](CONCEPT.md).
+## License
 
-## Lizenz
+Clipr is licensed under the [GNU General Public License v3.0](LICENSE). It builds on:
 
-[GPL-3.0](LICENSE)
+- [FFmpeg](https://ffmpeg.org) for capture, encoding and decoding (GPL)
+- [Slint](https://slint.dev) for the UI (used under GPL-3.0)
+- [Lucide](https://lucide.dev) icons (ISC, see [ui/icons/LICENSE](ui/icons/LICENSE))
+
+---
+
+<sub>Clipr isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.</sub>

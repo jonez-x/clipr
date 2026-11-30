@@ -838,6 +838,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipr"
+version = "0.1.0"
+dependencies = [
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "ureq",
+ "wasapi",
+ "windows",
+]
+
+[[package]]
 name = "clru"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4940,20 +4954,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "thorium"
-version = "0.1.0"
-dependencies = [
- "raw-window-handle",
- "serde",
- "serde_json",
- "slint",
- "slint-build",
- "ureq",
- "wasapi",
- "windows",
 ]
 
 [[package]]

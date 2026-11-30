@@ -189,7 +189,7 @@ component ResizeEdge inherits TouchArea {
 }
 
 export component AppWindow inherits Window {
-    title: "Thorium";
+    title: "Clipr";
     icon: @image-url("rec.png");
     no-frame: true;
     preferred-width: 1200px;
@@ -278,7 +278,7 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 16px;
                         Text {
-                            text: "Thorium";
+                            text: "Clipr";
                             font-size: 15px;
                             font-weight: 600;
                             color: Theme.text;
@@ -503,7 +503,7 @@ export component AppWindow inherits Window {
 export component Tray inherits SystemTrayIcon {
     in property <bool> recording;
     icon: recording ? @image-url("rec.png") : @image-url("idle.png");
-    tooltip: recording ? "Thorium · Aufnahme läuft" : "Thorium · wartet auf ein Spiel";
+    tooltip: recording ? "Clipr · Aufnahme läuft" : "Clipr · wartet auf ein Spiel";
 
     callback show-window();
     callback quit();

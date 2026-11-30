@@ -1,7 +1,14 @@
 [package]
-name = "thorium"
+name = "clipr"
 version = "0.1.0"
 edition = "2024"
+description = "Ultra-lightweight, open-source auto-clip recorder for League of Legends on Windows"
+license = "GPL-3.0-only"
+repository = "https://github.com/jonez-x/clipr"
+readme = "README.md"
+keywords = ["league-of-legends", "game-recording", "clips", "replay-buffer", "windows"]
+categories = ["multimedia::video", "games"]
+publish = false
 
 [dependencies]
 raw-window-handle = "0.6"

@@ -1,0 +1,61 @@
+# Architecture
+
+Clipr keeps its own code small by letting FFmpeg do the heavy media work. The Rust app adds what FFmpeg can't do: game audio, League event detection, clip bookkeeping and the UI.
+
+## Goals
+
+- Under 50 MB of RAM in the background and almost no CPU while you play
+- Nothing injected into the game process, so anti-cheat (including Vanguard) has nothing to object to
+- Saving a clip takes under a second because it's a remux, never a re-encode
+- One portable folder: `clipr.exe` plus FFmpeg
+
+## Recording pipeline
+
+```
+Screen ── ddagrab (Desktop Duplication, stays on the GPU) ──► hevc_nvenc ──┐
+                                                                          ├─► FFmpeg segment muxer
+Game audio ── WASAPI loopback (Rust) ── raw PCM over stdin ───────────────┘   2 s .ts files, 60 s ring
+                                                                                   │
+League Live Client API ── polled every second ──► highlight? ── wait 5 s ──► concat segments → MP4
+```
+
+- **Video:** FFmpeg's `ddagrab` captures the main monitor, and `hevc_nvenc` encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that.
+- **Audio:** the default output device is captured through WASAPI loopback and streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync.
+- **Ring buffer:** FFmpeg writes 2-second MPEG-TS segments to `%TEMP%\clipr-buffer`, overwriting the oldest after 60 seconds.
+- **Clips:** when a highlight happens, Clipr waits 5 seconds, then picks every segment written since 15 seconds before the event and joins them with FFmpeg's concat demuxer into `Videos\Clipr\<date>_<highlight>.mp4`. Events close together (a kill followed by a double kill) are merged into one clip.
+- **Lifetime:** FFmpeg only runs while a League game is in progress. A Windows job object ensures it dies with Clipr, even after a crash.
+
+## League event detection
+
+Clipr polls `https://127.0.0.1:2999/liveclientdata/allgamedata`, the official local API the League client provides during a game. It reads the active player, the player list (for team and champion) and the event list.
+
+| Event | Clipped when |
+|---|---|
+| `ChampionKill` | You are the killer |
+| `Multikill` | You are the killer (double to penta) |
+| `Ace` | Your team aced |
+| `DragonKill`, `BaronKill`, `HeraldKill` | You got the kill or an assist |
+| `GameEnd` | Your team won |
+
+Events that already happened when Clipr attaches mid-game are ignored.
+
+## Game log
+
+Each match gets a JSON file in `Videos\Clipr\games\`, named after the time recording started. It holds the champion, the result, the game length and every highlight with its game time, clip file and offset within the clip. The timeline in the UI is built from these files. Clips without a game log, for example from older versions, appear under *Einzelne Clips*.
+
+## User interface
+
+- **Slint** with the software renderer: no GPU context, low memory use, and it only redraws when something changes.
+- **Frameless window:** moving and resizing are handed to Windows through `WM_NCLBUTTONDOWN`, so snapping works as usual. On Windows 11, DWM rounds the corners.
+- **Tray icon:** grey while waiting, red while recording. Closing the window hides it to the tray and stops playback.
+
+## Built-in player (`src/player.rs`)
+
+One FFmpeg process decodes the clip, scaled to at most 1280 px wide, into raw RGBA frames for the UI. A second one decodes the audio into PCM for WASAPI. The audio clock drives the video, and late frames are dropped to catch up. Seeking and pausing simply restart both processes at the new position. Nothing runs while the window is closed.
+
+## Known limits
+
+- NVIDIA only (NVENC). AMD (`hevc_amf`) and Intel (`hevc_qsv`) need an encoder switch.
+- The main monitor is captured, not the game window.
+- System audio is recorded, including voice chat.
+- The interface is German only.

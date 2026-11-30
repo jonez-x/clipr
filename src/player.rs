@@ -21,7 +21,16 @@ pub struct ClipInfo {
 
 pub fn probe(path: &Path) -> Option<ClipInfo> {
     let out = crate::tool("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration", "-of", "json"])
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height:format=duration",
+            "-of",
+            "json",
+        ])
         .arg(path)
         .output()
         .ok()?;
@@ -71,7 +80,16 @@ pub fn start(
     let clock: Arc<Mutex<Option<Instant>>> = Arc::default();
     let seek = format!("{from:.3}");
 
-    let mut video_args = vec!["-hide_banner", "-loglevel", "error", "-hwaccel", "auto", "-ss", &seek, "-i"];
+    let mut video_args = vec![
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-hwaccel",
+        "auto",
+        "-ss",
+        &seek,
+        "-i",
+    ];
     let path_str = path.to_string_lossy();
     video_args.push(&path_str);
     let filter = format!("scale={w}:{h},fps={FPS}");
@@ -80,7 +98,11 @@ pub fn start(
         video_args.extend(["-frames:v", "1"]);
     }
     video_args.push("-");
-    let mut video = crate::tool("ffmpeg").args(&video_args).stdout(Stdio::piped()).stdin(Stdio::null()).spawn()?;
+    let mut video = crate::tool("ffmpeg")
+        .args(&video_args)
+        .stdout(Stdio::piped())
+        .stdin(Stdio::null())
+        .spawn()?;
     let frames = video.stdout.take().expect("stdout ist piped");
     let mut children = vec![video];
 
@@ -129,7 +151,8 @@ fn show_frames(
                     if let Some(t) = *clock.lock().unwrap() {
                         return t;
                     }
-                    if waited.elapsed() > Duration::from_millis(500) || stop.load(Ordering::Relaxed) {
+                    if waited.elapsed() > Duration::from_millis(500) || stop.load(Ordering::Relaxed)
+                    {
                         return Instant::now();
                     }
                     thread::sleep(Duration::from_millis(5));
@@ -159,13 +182,20 @@ fn show_frames(
     }
 }
 
-fn play_audio(mut src: ChildStdout, stop: &AtomicBool, clock: &Mutex<Option<Instant>>) -> Result<(), Box<dyn std::error::Error>> {
+fn play_audio(
+    mut src: ChildStdout,
+    stop: &AtomicBool,
+    clock: &Mutex<Option<Instant>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     wasapi::initialize_mta().ok()?;
     let device = wasapi::DeviceEnumerator::new()?.get_default_device(wasapi::Direction::Render)?;
     let mut client = device.get_iaudioclient()?;
     let format = wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, 48_000, 2, None);
     let (default_period, _) = client.get_device_period()?;
-    let mode = wasapi::StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: default_period * 4 };
+    let mode = wasapi::StreamMode::EventsShared {
+        autoconvert: true,
+        buffer_duration_hns: default_period * 4,
+    };
     client.initialize_client(&format, wasapi::Direction::Render, mode, None)?;
     let ready = client.set_get_eventhandle()?;
     let render = client.get_audiorenderclient()?;
