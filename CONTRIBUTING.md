@@ -47,7 +47,7 @@ cargo test -- --ignored
 - **Comments explain why**, not what.
 - **Mark known limits** with `shortcut: <limit>, <when to upgrade>` so they can be found later.
 - **New logic comes with a test**, at least for parsers, branching and anything touching files.
-- **UI:** the interface lives in [`ui/app.slint`](ui/app.slint). Colours come from the `Theme` global. Icons are [Lucide](https://lucide.dev) SVGs in `ui/icons/` with stroke width 1.5.
+- **UI:** the interface lives in [`ui/app.slint`](ui/app.slint). Colours come from the `Theme` global. Icons are [Lucide](https://lucide.dev) SVGs in `ui/icons/` with stroke width 1.5. The fonts are IBM Plex Sans and Plex Mono, embedded from `ui/fonts/`.
 
 ## Project layout
 

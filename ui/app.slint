@@ -1,4 +1,9 @@
 import { Slider, ListView, Switch, SpinBox, Button } from "std-widgets.slint";
+// IBM Plex (SIL OFL, siehe fonts/OFL.txt) wird eingebettet: gleiches Schriftbild auf jedem PC.
+import "fonts/IBMPlexSans-Regular.ttf";
+import "fonts/IBMPlexSans-Medium.ttf";
+import "fonts/IBMPlexSans-SemiBold.ttf";
+import "fonts/IBMPlexMono-Regular.ttf";
 
 export struct GameItem {
     title: string,
@@ -29,20 +34,20 @@ global Theme {
     out property <color> text-2: #a1a1a6;
     out property <color> muted: #85858b;
     out property <color> rec: #e5484d;
-    out property <string> mono: "Cascadia Mono";
+    out property <string> mono: "IBM Plex Mono";
     out property <duration> quick: 150ms;
 }
 
 global Icons {
     // Nummern wie event_kind() in main.rs
     public pure function event(kind: int) -> image {
-        kind == 0 ? @image-url("icons/sword.svg")
-            : kind == 1 ? @image-url("icons/swords.svg")
-            : kind == 2 ? @image-url("icons/skull.svg")
+        kind == 0 ? @image-url("icons/crosshair.svg")
+            : kind == 1 ? @image-url("icons/zap.svg")
+            : kind == 2 ? @image-url("icons/circle-x.svg")
             : kind == 3 ? @image-url("icons/flame.svg")
             : kind == 4 ? @image-url("icons/crown.svg")
             : kind == 5 ? @image-url("icons/eye.svg")
-            : kind == 6 ? @image-url("icons/trophy.svg")
+            : kind == 6 ? @image-url("icons/flag.svg")
             : @image-url("icons/film.svg")
     }
 }
@@ -241,7 +246,7 @@ export component AppWindow inherits Window {
     min-width: 900px;
     min-height: 600px;
     background: Theme.page;
-    default-font-family: "Segoe UI Variable Text";
+    default-font-family: "IBM Plex Sans";
 
     in property <bool> recording;
     in property <string> status: "Wartet auf ein League-Spiel";
@@ -286,6 +291,7 @@ export component AppWindow inherits Window {
     callback delete-game();
     callback open-settings();
     callback apply-settings(bool, int);
+    callback screen-resized(); // Player-Fläche hat sich geändert: Bild in neuer Größe dekodieren
 
     // Fenster ohne Windows-Rahmen
     callback drag-window();
@@ -484,8 +490,8 @@ export component AppWindow inherits Window {
                         clip: true;
                         background: #000000;
                         init => { root.screen-width = self.width; root.screen-height = self.height; }
-                        changed width => { root.screen-width = self.width; }
-                        changed height => { root.screen-height = self.height; }
+                        changed width => { root.screen-width = self.width; root.screen-resized(); }
+                        changed height => { root.screen-height = self.height; root.screen-resized(); }
                         Image {
                             source: root.frame;
                             width: parent.width;

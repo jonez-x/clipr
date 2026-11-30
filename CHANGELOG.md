@@ -20,6 +20,10 @@ First public version.
 - Logo and app icon; the tray icon's dot turns red while recording
 - Records only the League game window instead of the whole monitor
 - Event icons on the match timeline (kill, multikill, ace, Dragon, Baron, Herald, victory)
+- Embedded IBM Plex Sans and Plex Mono fonts
+- Single instance: starting Clipr again brings the running window to the front
+- Survives switching or unplugging the audio output device during a game
+- A short hiccup of the League API no longer ends the recording
 - Games grouped by day, a favorites list, and deleting a whole game
 - Favorite clips (star or F key), which are never deleted automatically
 - Optional storage limit that deletes the oldest clips once exceeded

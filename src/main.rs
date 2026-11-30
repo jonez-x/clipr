@@ -43,6 +43,7 @@ const RING_SEGMENTS: &str = "30"; // 30 × 2 s = 60 s Puffer
 const PRE_ROLL: Duration = Duration::from_secs(15);
 const POST_ROLL: Duration = Duration::from_secs(5);
 const MAX_MERGE: Duration = Duration::from_secs(40);
+const GAME_OVER_AFTER: u32 = 5; // so viele API-Fehlschläge in Folge gelten als Spielende
 const SAMPLE_RATE: usize = 48_000;
 const FRAME_BYTES: usize = 8; // f32 × 2 Kanäle
 
@@ -303,7 +304,40 @@ fn pump_audio(mut out: impl Write + Send + 'static) -> Result<(), Box<dyn std::e
     });
 
     wasapi::initialize_mta().ok()?;
-    let device = wasapi::DeviceEnumerator::new()?.get_default_device(wasapi::Direction::Render)?;
+    let start = Instant::now();
+    let mut sent = 0usize; // Frames
+    loop {
+        match capture_default_device(&tx, start, &mut sent) {
+            Ok(()) => return Ok(()), // Schreib-Thread ist weg, FFmpeg wurde beendet
+            Err(e) => eprintln!("Audiogerät gewechselt oder weg, öffne neu: {e}"),
+        }
+        // Headset eingesteckt, Gerät gewechselt oder getrennt: Stille liefern, bis ein Gerät da ist,
+        // sonst laufen Ton und Bild auseinander. Danach das neue Standardgerät öffnen.
+        thread::sleep(Duration::from_millis(500));
+        let due = frames_due(start);
+        if due > sent {
+            if tx.send(vec![0; (due - sent) * FRAME_BYTES]).is_err() {
+                return Ok(());
+            }
+            sent = due;
+        }
+    }
+}
+
+fn frames_due(start: Instant) -> usize {
+    (start.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as usize
+}
+
+/// Nimmt vom aktuellen Standardgerät auf, bis es wechselt oder verschwindet (dann `Err`).
+/// `Ok` heißt: der Schreib-Thread ist weg, die Aufnahme ist vorbei.
+fn capture_default_device(
+    tx: &std::sync::mpsc::Sender<Vec<u8>>,
+    start: Instant,
+    sent: &mut usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let enumerator = wasapi::DeviceEnumerator::new()?;
+    let device = enumerator.get_default_device(wasapi::Direction::Render)?;
+    let id = device.get_id()?;
     let mut client = device.get_iaudioclient()?;
     let format = wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, SAMPLE_RATE, 2, None);
     let mode = wasapi::StreamMode::PollingShared {
@@ -315,12 +349,18 @@ fn pump_audio(mut out: impl Write + Send + 'static) -> Result<(), Box<dyn std::e
     let capture = client.get_audiocaptureclient()?;
     client.start_stream()?;
 
-    let start = Instant::now();
-    let mut sent = 0usize; // Frames
     let mut queue = VecDeque::new();
-    loop {
+    for tick in 1u32.. {
         thread::sleep(Duration::from_millis(10));
-
+        // Wechselt nur das Standardgerät, liefert das alte weiter Daten (aber ohne Spielton): darum nachsehen.
+        if tick % 200 == 0
+            && enumerator
+                .get_default_device(wasapi::Direction::Render)?
+                .get_id()?
+                != id
+        {
+            return Err("Standardgerät gewechselt".into());
+        }
         loop {
             let before = queue.len();
             capture.read_from_device_to_deque(&mut queue)?;
@@ -329,18 +369,18 @@ fn pump_audio(mut out: impl Write + Send + 'static) -> Result<(), Box<dyn std::e
             }
         }
         // Bei Stille liefert Loopback gar nichts: mit Nullen auffüllen, sonst läuft der Ton dem Bild davon.
-        let due = (start.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as usize;
-        let have = sent + queue.len() / FRAME_BYTES;
+        let due = frames_due(start);
+        let have = *sent + queue.len() / FRAME_BYTES;
         if due > have + SAMPLE_RATE / 10 {
             queue.resize(queue.len() + (due - have) * FRAME_BYTES, 0);
         }
-        sent += queue.len() / FRAME_BYTES;
+        *sent += queue.len() / FRAME_BYTES;
         if tx.send(queue.drain(..).collect()).is_err() {
-            return Ok(()); // Schreib-Thread ist weg, FFmpeg wurde beendet
+            return Ok(());
         }
     }
+    Ok(())
 }
-
 /// Segmente, die bis `start` oder später geschrieben wurden, in Aufnahme-Reihenfolge.
 fn segments_since(
     mut segs: Vec<(PathBuf, SystemTime)>,
@@ -370,10 +410,7 @@ fn save_clip(
         .ok_or_else(|| std::io::Error::other("keine Aufnahme im Puffer"))?
         .1
         - Duration::from_secs(SEGMENT_SECS.parse().unwrap_or(2));
-    let list: String = segs
-        .iter()
-        .map(|(p, _)| format!("file '{}'\n", p.display()))
-        .collect();
+    let list: String = segs.iter().map(|(p, _)| concat_line(p)).collect();
     let list_file = buffer.join("clip.txt");
     fs::write(&list_file, list)?;
 
@@ -399,22 +436,15 @@ fn save_clip(
             "ffmpeg concat fehlgeschlagen ({status})"
         )));
     }
-    // Vorschaubild vom Highlight-Moment (kurz vor dem Nachlauf). Fehlt es, zeigt die UI eine leere Fläche.
-    let _ = ffmpeg()
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-sseof",
-            "-6",
-            "-i",
-        ])
-        .arg(&out)
-        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5"])
-        .arg(out.with_extension("jpg"))
-        .status();
     Ok((out, clip_start))
+}
+
+/// Eine Zeile für FFmpegs concat-Liste. Ein `'` im Pfad (z. B. im Windows-Benutzernamen) muss als `'\''` stehen.
+fn concat_line(path: &Path) -> String {
+    format!(
+        "file '{}'\n",
+        path.display().to_string().replace('\'', r"'\''")
+    )
 }
 
 // --- Spielprotokoll: ein JSON pro Match, Grundlage für die Timeline ---
@@ -440,7 +470,7 @@ fn write_log(clips: &Path, log: &GameLog) {
     let dir = clips.join("games");
     let _ = fs::create_dir_all(&dir);
     if let Ok(json) = serde_json::to_vec_pretty(log) {
-        let _ = fs::write(dir.join(format!("{}.json", log.id)), json);
+        let _ = write_atomic(&dir.join(format!("{}.json", log.id)), &json);
     }
 }
 
@@ -524,8 +554,28 @@ fn load_games(clips: &Path, favorites: &HashSet<String>) -> Vec<GameLog> {
     games
 }
 
+/// Welche Clips „Spiel löschen“ in den Papierkorb schiebt, und wie viele Favoriten bleiben.
+/// Bleibt keiner, darf auch das Spielprotokoll weg.
+fn game_deletion(game: &GameLog, favorites: &HashSet<String>) -> (Vec<String>, usize) {
+    let mut clips: Vec<&String> = game.events.iter().map(|e| &e.clip).collect();
+    clips.sort();
+    clips.dedup(); // mehrere Highlights können im selben Clip liegen
+    let (kept, doomed): (Vec<&String>, Vec<&String>) =
+        clips.into_iter().partition(|c| favorites.contains(*c));
+    (doomed.into_iter().cloned().collect(), kept.len())
+}
+
 /// Kennung der Favoriten-Liste, kein echtes Spiel.
 const FAVORITES: &str = "favorites";
+
+/// Nach dem Neueinlesen dasselbe Spiel wieder auswählen, auch wenn sich seine Position verschoben hat
+/// (neue Favoriten-Liste oben, neues Spiel, gelöschtes Spiel). Gibt es es nicht mehr: gleiche Position.
+fn keep_selection(old_id: Option<&str>, old_index: i32, games: &[GameLog]) -> i32 {
+    old_id
+        .and_then(|id| games.iter().position(|g| g.id == id))
+        .map_or(old_index, |i| i as i32)
+        .clamp(0, games.len().saturating_sub(1) as i32)
+}
 
 fn game_title(g: &GameLog) -> String {
     match (g.id.is_empty(), g.champion.is_empty(), g.result.is_empty()) {
@@ -554,7 +604,7 @@ fn game_meta(g: &GameLog) -> String {
     format!("{when} · {} · {count}", clock(g.length))
 }
 
-/// Icon-Nummer für die UI (siehe `kind-icon` in app.slint).
+/// Icon-Nummer für die UI (siehe `Icons.event` in app.slint).
 fn event_kind(label: &str) -> i32 {
     match label {
         "Kill" => 0,
@@ -604,6 +654,14 @@ fn day_label(id: &str, today: &str, yesterday: &str) -> String {
 
 // --- Favoriten und Speicherlimit ---
 
+/// Schreibt erst eine Temp-Datei und benennt sie dann um. Wer gleichzeitig liest (z. B. das Speicherlimit
+/// die Favoriten) oder bei Stromausfall, sieht nie eine halb geschriebene oder leere Datei.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(tmp, path)
+}
+
 fn load_favorites(clips: &Path) -> HashSet<String> {
     fs::read(clips.join("favorites.json"))
         .ok()
@@ -615,7 +673,7 @@ fn save_favorites(clips: &Path, favorites: &HashSet<String>) {
     let mut list: Vec<&String> = favorites.iter().collect();
     list.sort();
     if let Ok(json) = serde_json::to_vec_pretty(&list) {
-        let _ = fs::write(clips.join("favorites.json"), json);
+        let _ = write_atomic(&clips.join("favorites.json"), &json);
     }
 }
 
@@ -642,7 +700,7 @@ fn save_settings(s: &Settings) {
     let path = settings_path();
     let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
     if let Ok(json) = serde_json::to_vec_pretty(s) {
-        let _ = fs::write(path, json);
+        let _ = write_atomic(&path, &json);
     }
 }
 
@@ -817,6 +875,35 @@ struct Pending {
     events: Vec<(SystemTime, f64, String)>, // Zeitpunkt, Spielzeit, Label
 }
 
+/// Plant ein neues Highlight ein. Kommt es, solange der laufende Clip noch offen ist, wird es angehängt
+/// (Kill → Doublekill → Ace: ein Clip statt drei). Sonst beginnt ein neuer Clip, und der alte kommt
+/// zum Speichern zurück.
+fn plan_highlight(
+    pending: &mut Option<Pending>,
+    now: Instant,
+    at: SystemTime,
+    game_time: f64,
+    label: String,
+) -> Option<Pending> {
+    let event = (at, game_time, label.clone());
+    if let Some(p) = pending
+        .as_mut()
+        .filter(|p| now.duration_since(p.first) < MAX_MERGE)
+    {
+        p.deadline = now + POST_ROLL;
+        p.label = label;
+        p.events.push(event);
+        return None;
+    }
+    pending.replace(Pending {
+        start: at - PRE_ROLL,
+        first: now,
+        deadline: now + POST_ROLL,
+        label,
+        events: vec![event],
+    })
+}
+
 enum Update {
     Recording(bool),
     Saved(String),
@@ -843,6 +930,7 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
     let mut watcher = Watcher::default();
     let mut pending: Option<Pending> = None;
     let mut log: Option<GameLog> = None;
+    let mut misses = 0u32; // Fehlversuche in Folge
     let save =
         |log: &mut Option<GameLog>, p: Pending| match save_clip(&buffer, &clips, p.start, &p.label)
         {
@@ -880,6 +968,7 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
             .and_then(|mut r| r.body_mut().read_json::<Game>());
         match game {
             Ok(game) => {
+                misses = 0;
                 if recorder.is_none() {
                     match start_recorder(&buffer) {
                         Ok(child) => {
@@ -914,35 +1003,22 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                     }
                 }
                 for (ago, label) in watcher.poll(&game) {
-                    let now = Instant::now();
+                    let game_time = game.game_data.game_time - ago.as_secs_f64();
                     let at = SystemTime::now() - ago;
-                    let event = (
-                        at,
-                        game.game_data.game_time - ago.as_secs_f64(),
-                        label.clone(),
-                    );
-                    match &mut pending {
-                        // Kill → Doublekill → Ace: ein Clip statt drei.
-                        Some(p) if p.first.elapsed() < MAX_MERGE => {
-                            p.deadline = now + POST_ROLL;
-                            p.label = label;
-                            p.events.push(event);
-                        }
-                        _ => {
-                            if let Some(p) = pending.take() {
-                                save(&mut log, p);
-                            }
-                            pending = Some(Pending {
-                                start: at - PRE_ROLL,
-                                first: now,
-                                deadline: now + POST_ROLL,
-                                label,
-                                events: vec![event],
-                            });
-                        }
+                    if let Some(done) =
+                        plan_highlight(&mut pending, Instant::now(), at, game_time, label)
+                    {
+                        save(&mut log, done);
                     }
                 }
             }
+            // Ein Ruckler oder eine langsame Antwort ist noch kein Spielende: sonst ginge der Puffer verloren
+            // und das Spiel zerfiele in zwei Einträge.
+            Err(_)
+                if {
+                    misses = misses.saturating_add(1);
+                    misses < GAME_OVER_AFTER
+                } => {}
             Err(_) => {
                 if let Some(mut child) = recorder.take() {
                     if let Some(p) = pending.take() {
@@ -990,6 +1066,7 @@ struct App {
     window: slint::Weak<AppWindow>,
     clips: PathBuf,
     state: RefCell<State>,
+    resize_timer: slint::Timer,
 }
 
 impl App {
@@ -1035,9 +1112,14 @@ impl App {
             })
             .collect();
         w.set_games(Rc::new(slint::VecModel::from(items)).into());
-        let keep = w
-            .get_selected_game()
-            .clamp(0, games.len().saturating_sub(1) as i32);
+        let old_index = w.get_selected_game();
+        let old_id = self
+            .state
+            .borrow()
+            .games
+            .get(old_index as usize)
+            .map(|g| g.id.clone());
+        let keep = keep_selection(old_id.as_deref(), old_index, &games);
         self.state.borrow_mut().games = games;
         self.select_game(keep, false);
     }
@@ -1237,11 +1319,7 @@ impl App {
             return;
         };
         self.stop(); // FFmpeg hält den gerade gezeigten Clip offen
-        let favorites = load_favorites(&self.clips);
-        let mut clips: Vec<&String> = game.events.iter().map(|e| &e.clip).collect();
-        clips.dedup();
-        let (kept, doomed): (Vec<&String>, Vec<&String>) =
-            clips.into_iter().partition(|c| favorites.contains(*c));
+        let (doomed, kept) = game_deletion(&game, &load_favorites(&self.clips));
         let files: Vec<PathBuf> = doomed
             .iter()
             .flat_map(|c| {
@@ -1251,14 +1329,14 @@ impl App {
             .filter(|p| p.exists())
             .collect();
         let ok = files.is_empty() || recycle(&files);
-        if ok && kept.is_empty() {
+        if ok && kept == 0 {
             let _ = fs::remove_file(self.clips.join("games").join(format!("{}.json", game.id)));
         }
         w.set_selected_event(-1);
         self.reload();
         show_notice(
             &w,
-            &match (ok, kept.len()) {
+            &match (ok, kept) {
                 (false, _) => "Löschen fehlgeschlagen".to_string(),
                 (true, 0) => "Spiel in den Papierkorb verschoben".to_string(),
                 (true, n) => format!("Spiel gelöscht, {n} Favorit(en) behalten"),
@@ -1360,7 +1438,33 @@ fn native_frame_drag(window: &AppWindow, hit_test: usize) {
     }
 }
 
+/// Nur eine Instanz darf aufnehmen, sonst schreiben zwei FFmpeg in denselben Puffer.
+/// Läuft Clipr schon, weckt ein zweiter Start nur dessen Fenster und liefert `None`.
+/// Sonst kommt das Weck-Signal zurück, auf das die laufende Instanz wartet.
+fn claim_single_instance() -> Option<isize> {
+    use windows::Win32::Foundation::{
+        ERROR_ALREADY_EXISTS, GetLastError, SetLastError, WIN32_ERROR,
+    };
+    use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
+    use windows::core::w;
+    unsafe {
+        let wake = CreateEventW(None, false, false, w!("Local\\Clipr.Show")).ok()?;
+        SetLastError(WIN32_ERROR(0));
+        // Das Handle bleibt bewusst offen: die Sperre gilt, solange der Prozess lebt.
+        if CreateMutexW(None, true, w!("Local\\Clipr.Instance")).is_ok()
+            && GetLastError() == ERROR_ALREADY_EXISTS
+        {
+            let _ = SetEvent(wake);
+            return None;
+        }
+        Some(wake.0 as isize) // als Zahl, damit es in den Warte-Thread wandern darf
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
+    let Some(wake) = claim_single_instance() else {
+        return Ok(()); // die laufende Instanz zeigt jetzt ihr Fenster
+    };
     kill_children_on_exit();
     let clips = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
         .join("Videos")
@@ -1373,6 +1477,7 @@ fn main() -> Result<(), slint::PlatformError> {
         window: window.as_weak(),
         clips: clips.clone(),
         state: RefCell::default(),
+        resize_timer: slint::Timer::default(),
     });
     enforce_limit(&clips); // Limit kann seit dem letzten Start gesenkt oder überschritten worden sein
     app.reload();
@@ -1442,6 +1547,17 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = slint::quit_event_loop();
     });
 
+    // Ein zweiter Start von Clipr soll das Fenster dieser Instanz zeigen (wie ein Klick aufs Tray-Icon).
+    let tray_weak = tray.as_weak();
+    thread::spawn(move || {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+        loop {
+            unsafe { WaitForSingleObject(HANDLE(wake as *mut _), INFINITE) };
+            let _ = tray_weak.upgrade_in_event_loop(|t| t.invoke_show_window());
+        }
+    });
+
     let (weak, tray_weak, dir) = (window.as_weak(), tray.as_weak(), clips.clone());
     thread::spawn(move || {
         record_loop(dir, move |update| {
@@ -1479,6 +1595,23 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_open_settings(move || a.open_settings());
     let a = app.clone();
     window.on_apply_settings(move |enabled, gb| a.apply_settings(enabled, gb));
+    // Nach Maximieren oder Größerziehen: kurz warten, bis die Größe steht, dann an gleicher Stelle neu dekodieren.
+    let weak_app = Rc::downgrade(&app);
+    window.on_screen_resized(move || {
+        let Some(a) = weak_app.upgrade() else { return };
+        let weak_app = Rc::downgrade(&a);
+        a.resize_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(250),
+            move || {
+                let Some(a) = weak_app.upgrade() else { return };
+                if a.state.borrow().clip.is_some() {
+                    let w = a.window();
+                    a.play_from(w.get_position() as f64, w.get_playing());
+                }
+            },
+        );
+    });
 
     let a = app.clone();
     window.on_step(move |delta| {
@@ -1691,6 +1824,83 @@ mod tests {
         );
         assert_eq!(event_kind("Pentakill"), 1);
         assert_eq!(event_kind("Testclip"), 7);
+    }
+
+    #[test]
+    fn escapes_apostrophes_for_ffmpeg_concat() {
+        let line = concat_line(Path::new(r"C:\Users\D'Angelo\Temp\seg01.ts"));
+        assert_eq!(line, "file 'C:\\Users\\D'\\''Angelo\\Temp\\seg01.ts'\n");
+    }
+
+    #[test]
+    fn keeps_the_same_game_selected_when_the_list_shifts() {
+        let game = |id: &str| GameLog {
+            id: id.into(),
+            ..Default::default()
+        };
+        // Favoriten-Liste taucht oben auf: das angesehene Spiel rutscht von 0 auf 1
+        let games = [
+            game(FAVORITES),
+            game("2026-11-28_00-16"),
+            game("2026-11-27_23-43"),
+        ];
+        assert_eq!(keep_selection(Some("2026-11-28_00-16"), 0, &games), 1);
+        // Spiel gelöscht: gleiche Position, also das nächste
+        assert_eq!(keep_selection(Some("weg"), 1, &games), 1);
+        // Liste kürzer als die alte Position, oder leer
+        assert_eq!(keep_selection(None, 7, &games), 2);
+        assert_eq!(keep_selection(None, 3, &[]), 0);
+    }
+
+    #[test]
+    fn deleting_a_game_keeps_favorites() {
+        let ev = |clip: &str| LoggedEvent {
+            game_time: 0.0,
+            label: "Kill".into(),
+            clip: clip.into(),
+            offset: 0.0,
+        };
+        let game = GameLog {
+            events: vec![ev("a.mp4"), ev("b.mp4"), ev("a.mp4"), ev("c.mp4")],
+            ..Default::default()
+        };
+        let (doomed, kept) = game_deletion(&game, &HashSet::new());
+        assert_eq!(
+            (doomed, kept),
+            (vec!["a.mp4".into(), "b.mp4".into(), "c.mp4".into()], 0),
+            "jeder Clip nur einmal"
+        );
+        let fav: HashSet<String> = ["b.mp4".to_string()].into();
+        assert_eq!(
+            game_deletion(&game, &fav),
+            (vec!["a.mp4".into(), "c.mp4".into()], 1)
+        );
+    }
+
+    #[test]
+    fn merges_close_highlights_into_one_clip() {
+        let t0 = Instant::now();
+        let at = SystemTime::now();
+        let mut pending = None;
+        assert!(plan_highlight(&mut pending, t0, at, 100.0, "Kill".into()).is_none());
+        // 3 s später: Doublekill hängt sich an, der Clip läuft länger
+        assert!(
+            plan_highlight(
+                &mut pending,
+                t0 + Duration::from_secs(3),
+                at,
+                103.0,
+                "Doublekill".into()
+            )
+            .is_none()
+        );
+        let p = pending.as_ref().unwrap();
+        assert_eq!((p.label.as_str(), p.events.len()), ("Doublekill", 2));
+        assert_eq!(p.deadline, t0 + Duration::from_secs(3) + POST_ROLL);
+        // nach MAX_MERGE: neuer Clip, der alte kommt zum Speichern zurück
+        let done = plan_highlight(&mut pending, t0 + MAX_MERGE, at, 140.0, "Ace".into()).unwrap();
+        assert_eq!(done.events.len(), 2);
+        assert_eq!(pending.unwrap().label, "Ace");
     }
 
     #[test]
