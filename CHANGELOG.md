@@ -17,6 +17,7 @@ First public version.
 - Desktop app with system tray, game list, built-in player and match timeline
 - Copy a clip as a file for Discord, show it in Explorer, or move it to the recycle bin
 - Frameless window with rounded corners on Windows 11 and keyboard shortcuts (Space, ←, →, Ctrl+C)
+- Logo and app icon; the tray icon's dot turns red while recording
 
 [Unreleased]: https://github.com/jonez-x/clipr/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/jonez-x/clipr/releases/tag/v0.1.0

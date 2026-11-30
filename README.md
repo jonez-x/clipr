@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo/clipr.svg" width="96" height="96" alt="Clipr logo">
+
 # Clipr
 
 **Ultra-lightweight, open-source auto-clip recorder for League of Legends.**

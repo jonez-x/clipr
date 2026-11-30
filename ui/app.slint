@@ -190,7 +190,7 @@ component ResizeEdge inherits TouchArea {
 
 export component AppWindow inherits Window {
     title: "Clipr";
-    icon: @image-url("rec.png");
+    icon: @image-url("logo.png");
     no-frame: true;
     preferred-width: 1200px;
     preferred-height: 800px;
@@ -277,12 +277,23 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 16px;
-                        Text {
-                            text: "Clipr";
-                            font-size: 15px;
-                            font-weight: 600;
-                            color: Theme.text;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("../assets/logo/clipr.svg");
+                                    width: 20px;
+                                    height: 20px;
+                                }
+                            }
+                            Text {
+                                text: "Clipr";
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -502,7 +513,7 @@ export component AppWindow inherits Window {
 
 export component Tray inherits SystemTrayIcon {
     in property <bool> recording;
-    icon: recording ? @image-url("rec.png") : @image-url("idle.png");
+    icon: recording ? @image-url("logo-recording.png") : @image-url("logo.png");
     tooltip: recording ? "Clipr · Aufnahme läuft" : "Clipr · wartet auf ein Spiel";
 
     callback show-window();
