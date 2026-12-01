@@ -61,6 +61,8 @@ Source: "{#FfmpegDir}\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#FfmpegDir}\ffprobe.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"
 Source: "{#FfmpegLicense}"; DestDir: "{app}\licenses"; DestName: "FFmpeg-LICENSE.txt"
+; Woher der FFmpeg-Quellcode stammt (LGPL), geschrieben von scripts/build-ffmpeg.sh
+Source: "{#FfmpegDir}\FFMPEG-SOURCE.txt"; DestDir: "{app}\licenses"; DestName: "FFmpeg-SOURCE.txt"; Flags: skipifsourcedoesntexist
 Source: "..\ui\fonts\OFL.txt"; DestDir: "{app}\licenses"; DestName: "IBM-Plex-OFL.txt"
 Source: "..\ui\icons\LICENSE"; DestDir: "{app}\licenses"; DestName: "Lucide-LICENSE.txt"
 

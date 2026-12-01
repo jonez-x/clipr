@@ -89,7 +89,7 @@ Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](
 
 Clipr is licensed under the [GNU General Public License v3.0](LICENSE). It builds on:
 
-- [FFmpeg](https://ffmpeg.org) for capture, encoding and decoding (GPL)
+- [FFmpeg](https://ffmpeg.org) for capture, encoding and decoding, shipped as a minimal LGPL build made by [scripts/build-ffmpeg.sh](scripts/build-ffmpeg.sh)
 - [Slint](https://slint.dev) for the UI (used under GPL-3.0)
 - [Lucide](https://lucide.dev) icons (ISC, see [ui/icons/LICENSE](ui/icons/LICENSE))
 - [IBM Plex](https://github.com/IBM/plex) fonts, embedded (SIL OFL 1.1, see [ui/fonts/OFL.txt](ui/fonts/OFL.txt))

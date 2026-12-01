@@ -11,7 +11,29 @@ permissions:
   contents: write
 
 jobs:
+  ffmpeg:
+    name: Minimal FFmpeg
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Rebuilt only when the build script changes (it pins the FFmpeg version)
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: dist/ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 nasm pkg-config
+          CROSS=x86_64-w64-mingw32- bash scripts/build-ffmpeg.sh dist/ffmpeg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg
+          path: dist/ffmpeg
+
   release:
+    needs: ffmpeg
     runs-on: windows-latest
     defaults:
       run:
@@ -29,27 +51,35 @@ jobs:
 
       - run: cargo build --release --locked
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg
+          path: ffmpeg
+
       - name: Bundle with FFmpeg
         run: |
-          # shortcut: always takes the newest BtbN GPL build, pin a release once builds must be reproducible
-          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip ffmpeg
-          $ffmpeg = Get-ChildItem ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          # Clipr can't record without these, so fail here instead of shipping a broken build
-          if (-not (& $ffmpeg.FullName -hide_banner -filters | Select-String ddagrab)) { throw "FFmpeg build lacks ddagrab" }
-          if (-not (& $ffmpeg.FullName -hide_banner -encoders | Select-String hevc_nvenc)) { throw "FFmpeg build lacks hevc_nvenc" }
+          # Clipr can't record, save or play without these, so fail here instead of shipping a broken build
+          $need = @{
+            "-filters" = "ddagrab", "scale", "fps"
+            "-encoders" = "hevc_nvenc", "aac", "rawvideo", "pcm_f32le"
+            "-decoders" = "hevc", "aac", "wrapped_avframe" # wrapped_avframe: ddagrab-Bilder, sonst keine Aufnahme
+            "-muxers" = "segment", "mpegts", "mp4", "f32le"
+            "-demuxers" = "concat", "mov", "f32le"
+          }
+          foreach ($list in $need.Keys) {
+            $have = ./ffmpeg/ffmpeg.exe -hide_banner $list
+            foreach ($name in $need[$list]) {
+              if (-not ($have | Select-String "\s$name[\s,]")) { throw "FFmpeg build lacks $name ($list)" }
+            }
+          }
 
           $dir = New-Item -ItemType Directory dist/clipr
-          Copy-Item target/release/clipr.exe, $ffmpeg.FullName, (Join-Path $ffmpeg.DirectoryName ffprobe.exe), LICENSE, README.md $dir
-          Copy-Item (Join-Path $ffmpeg.Directory.Parent.FullName LICENSE.txt) (Join-Path $dir FFMPEG-LICENSE.txt)
-          "FFmpeg build from https://github.com/BtbN/FFmpeg-Builds (GPL). Source code: https://github.com/FFmpeg/FFmpeg" |
-            Out-File (Join-Path $dir FFMPEG-SOURCE.txt) -Encoding utf8
-
+          Copy-Item target/release/clipr.exe, ffmpeg/*, LICENSE, README.md $dir
           Compress-Archive "$dir/*" dist/clipr-windows-x64.zip
 
           # Installer (per user, no admin): Start menu entry, optional autostart, uninstaller, in-place updates
           choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" "/DFfmpegDir=$($ffmpeg.DirectoryName)" "/DFfmpegLicense=$(Join-Path $ffmpeg.Directory.Parent.FullName LICENSE.txt)" installer/clipr.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" "/DFfmpegDir=$PWD\ffmpeg" "/DFfmpegLicense=$PWD\ffmpeg\FFMPEG-LICENSE.txt" installer/clipr.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
 
           foreach ($f in "clipr-windows-x64.zip", "clipr-setup.exe") {
