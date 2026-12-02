@@ -260,6 +260,7 @@ component GameRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: game.title + " " + game.result + " " + game.time;
     accessible-item-selected: selected;
+    accessible-action-default => { clicked(); }
 
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -851,17 +852,24 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Einstellungen als Dialog über dem Fenster: blendet ein und hebt sich leicht an
-        Rectangle {
-            visible: self.opacity > 0;
-            opacity: root.settings-open ? 1 : 0;
-            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        // Einstellungen als Dialog über dem Fenster: blendet beim Öffnen ein und hebt sich leicht an.
+        // „shown“ wechselt erst nach dem ersten Bild, damit es einen Übergang gibt.
+        if root.settings-open: Rectangle {
+            property <bool> shown;
+            init => { show-timer.running = true; }
+            show-timer := Timer {
+                interval: 16ms;
+                running: false;
+                triggered => { self.running = false; parent.shown = true; }
+            }
+            opacity: self.shown ? 1 : 0;
+            animate opacity { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             background: Theme.scrim;
             TouchArea { clicked => { root.settings-open = false; } } // Klick daneben schließt
             Rectangle {
                 width: 420px;
                 height: dialog.preferred-height;
-                y: (parent.height - self.height) / 2 + (root.settings-open ? 0px : 12px);
+                y: (parent.height - self.height) / 2 + (parent.shown ? 0px : 16px);
                 animate y { duration: Theme.enter; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 border-radius: 16px;
                 background: Theme.card;
