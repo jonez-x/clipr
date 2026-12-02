@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 slint::include_modules!();
 
+mod hotkey;
 mod player;
 mod update;
 
@@ -41,9 +42,7 @@ fn ffmpeg() -> Command {
 
 const API: &str = "https://127.0.0.1:2999/liveclientdata/allgamedata";
 const SEGMENT_SECS: &str = "2";
-const RING_SEGMENTS: &str = "30"; // 30 × 2 s = 60 s Puffer
-const PRE_ROLL: Duration = Duration::from_secs(15);
-const POST_ROLL: Duration = Duration::from_secs(5);
+const RING_SEGMENTS: &str = "45"; // 45 × 2 s = 90 s Puffer: reicht für 30 s Vorlauf + 40 s Zusammenfassen + 15 s Nachlauf
 const MAX_MERGE: Duration = Duration::from_secs(40);
 const GAME_OVER_AFTER: u32 = 5; // so viele API-Fehlschläge in Folge gelten als Spielende
 const SAMPLE_RATE: usize = 48_000;
@@ -91,6 +90,7 @@ struct Event {
     event_name: String,
     event_time: f64,
     killer_name: String,
+    victim_name: String,
     assisters: Vec<String>,
     kill_streak: u32,
     acing_team: String,
@@ -128,6 +128,8 @@ fn highlight(ev: &Event, game: &Game) -> Option<String> {
             4 => "Quadrakill",
             _ => "Pentakill",
         },
+        "ChampionKill" if ev.assisters.iter().any(|a| me.is(a)) => "Assist",
+        "ChampionKill" if me.is(&ev.victim_name) => "Tod",
         "Ace" if !my_team.is_empty() && ev.acing_team == my_team => "Ace",
         "DragonKill" | "BaronKill" | "HeraldKill"
             if me.is(&ev.killer_name) || ev.assisters.iter().any(|a| me.is(a)) =>
@@ -240,36 +242,40 @@ fn game_region() -> Option<Region> {
     }
 }
 
-fn start_recorder(buffer: &Path) -> std::io::Result<Child> {
+fn start_recorder(buffer: &Path, settings: &Settings) -> std::io::Result<Child> {
     let _ = fs::remove_dir_all(buffer);
     fs::create_dir_all(buffer)?;
-    // HEVC statt H.264: H.264-NVENC schafft nur 4096 px Breite, Ultrawide-Monitore sind breiter.
-    // shortcut: fest auf NVENC, für AMD/Intel hevc_amf/hevc_qsv einsetzen.
-    let grab = match game_region() {
+    let fps = if settings.fps == 30 { 30 } else { 60 };
+    let region = game_region();
+    let grab = match &region {
         Some(r) => format!(
-            "ddagrab=framerate=60:output_idx={}:offset_x={}:offset_y={}:video_size={}x{}",
+            "ddagrab=framerate={fps}:output_idx={}:offset_x={}:offset_y={}:video_size={}x{}",
             r.output, r.x, r.y, r.w, r.h
         ),
-        None => "ddagrab=framerate=60".into(), // kein League-Fenster gefunden: ganzer Hauptmonitor
+        None => format!("ddagrab=framerate={fps}"), // kein League-Fenster gefunden: ganzer Hauptmonitor
+    };
+    // Auf der Grafikkarte nach NV12 wandeln (und auf Wunsch verkleinern): alle drei Encoder nehmen das direkt,
+    // die CPU fasst kein Bild an.
+    let height = [0, 1080, 720][settings.resolution.clamp(0, 2) as usize];
+    // Breite folgt dem Seitenverhältnis, gerade für den Encoder; nur verkleinern, nie vergrößern.
+    let scale = if height > 0 && region.as_ref().is_none_or(|r| r.h > height) {
+        format!("scale_d3d11=width=trunc(iw*{height}/ih/2)*2:height={height}:format=nv12")
+    } else {
+        "scale_d3d11=format=nv12".into()
+    };
+    // HEVC statt H.264: H.264-NVENC schafft nur 4096 px Breite, Ultrawide-Monitore sind breiter.
+    let vendor = chosen_vendor(settings);
+    let filter = match vendor {
+        Vendor::Intel => format!("{scale},hwmap=derive_device=qsv,format=qsv"),
+        _ => scale,
     };
     let mut child = ffmpeg()
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "lavfi", "-i", &grab])
         .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])
-        .args(["-map", "0:v", "-map", "1:a"])
-        .args([
-            "-c:v",
-            "hevc_nvenc",
-            "-preset",
-            "p4",
-            "-rc",
-            "vbr",
-            "-cq",
-            "25",
-            "-b:v",
-            "0",
-        ])
-        .args(["-g", "120", "-c:a", "aac", "-b:a", "160k"])
+        .args(["-map", "0:v", "-map", "1:a", "-vf", &filter])
+        .args(vendor.encoder_args(settings.quality, 2 * fps))
+        .args(["-c:a", "aac", "-b:a", "160k"])
         .args([
             "-f",
             "segment",
@@ -284,16 +290,23 @@ fn start_recorder(buffer: &Path) -> std::io::Result<Child> {
         .stdout(Stdio::null())
         .spawn()?;
     let stdin = child.stdin.take().expect("stdin ist piped");
+    let game_only = settings.game_audio_only;
+    let mic = settings.microphone.then(|| settings.mic_device.clone());
     thread::spawn(move || {
-        if let Err(e) = pump_audio(stdin) {
+        if let Err(e) = pump_audio(stdin, game_only, mic) {
             eprintln!("Audio gestoppt: {e}");
         }
     });
     Ok(child)
 }
 
-/// Schickt den Systemsound (Loopback des Standard-Ausgabegeräts) als rohes PCM an FFmpeg.
-fn pump_audio(mut out: impl Write + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
+/// Schickt den Ton als rohes PCM an FFmpeg: den Spielsound (nur League oder alles, was Windows ausgibt)
+/// und auf Wunsch das Mikrofon dazugemischt. `mic`: Geräte-ID, leer = Standardmikrofon.
+fn pump_audio(
+    mut out: impl Write + Send + 'static,
+    game_only: bool,
+    mic: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Schreiben an FFmpeg kann kurz blockieren. Läuft es im selben Thread wie das Lesen, läuft der
     // WASAPI-Puffer über und Ton geht verloren (hörbar als Abhacken). Darum eigener Schreib-Thread.
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -304,12 +317,18 @@ fn pump_audio(mut out: impl Write + Send + 'static) -> Result<(), Box<dyn std::e
             }
         }
     });
+    let mic = mic.map(|id| {
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let weak = Arc::downgrade(&queue);
+        thread::spawn(move || capture_microphone(&id, weak));
+        queue
+    });
 
     wasapi::initialize_mta().ok()?;
     let start = Instant::now();
     let mut sent = 0usize; // Frames
     loop {
-        match capture_default_device(&tx, start, &mut sent) {
+        match capture_output(&tx, start, &mut sent, game_only, mic.as_deref()) {
             Ok(()) => return Ok(()), // Schreib-Thread ist weg, FFmpeg wurde beendet
             Err(e) => eprintln!("Audiogerät gewechselt oder weg, öffne neu: {e}"),
         }
@@ -330,24 +349,60 @@ fn frames_due(start: Instant) -> usize {
     (start.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as usize
 }
 
-/// Nimmt vom aktuellen Standardgerät auf, bis es wechselt oder verschwindet (dann `Err`).
+fn stream_format() -> wasapi::WaveFormat {
+    wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, SAMPLE_RATE, 2, None)
+}
+
+/// Prozess-ID des League-Spiels (nicht des Clients), über sein Fenster.
+fn league_pid() -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    use windows::core::w;
+    let hwnd = unsafe { FindWindowW(w!("RiotWindowClass"), None) }.ok()?;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+/// Nimmt den Spielton auf, bis das Gerät wechselt oder verschwindet (dann `Err`).
+/// Nur-Spiel nutzt Windows' Prozess-Loopback (ab Windows 10 2004); geht das nicht, alles vom Standardgerät.
 /// `Ok` heißt: der Schreib-Thread ist weg, die Aufnahme ist vorbei.
-fn capture_default_device(
+fn capture_output(
     tx: &std::sync::mpsc::Sender<Vec<u8>>,
     start: Instant,
     sent: &mut usize,
+    game_only: bool,
+    mic: Option<&Mutex<VecDeque<f32>>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let enumerator = wasapi::DeviceEnumerator::new()?;
-    let device = enumerator.get_default_device(wasapi::Direction::Render)?;
-    let id = device.get_id()?;
-    let mut client = device.get_iaudioclient()?;
-    let format = wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, SAMPLE_RATE, 2, None);
-    let mode = wasapi::StreamMode::PollingShared {
-        autoconvert: true,
-        buffer_duration_hns: 2_000_000, // 200 ms Puffer: genug Reserve, falls ein Durchlauf länger dauert
+    let buffer_duration_hns = 2_000_000; // 200 ms Puffer: genug Reserve, falls ein Durchlauf länger dauert
+    let process = game_only.then(league_pid).flatten().and_then(|pid| {
+        let mut client = wasapi::AudioClient::new_application_loopback_client(pid, true).ok()?;
+        // Prozess-Loopback geht nur ereignisgesteuert; gelesen wird trotzdem im Takt unten.
+        let mode = wasapi::StreamMode::EventsShared {
+            autoconvert: true,
+            buffer_duration_hns,
+        };
+        client
+            .initialize_client(&stream_format(), wasapi::Direction::Capture, mode, None)
+            .ok()?;
+        let event = client.set_get_eventhandle().ok()?;
+        Some((client, event))
+    });
+    // Beim Prozess-Loopback folgt Windows selbst dem Standardgerät, sonst müssen wir nachsehen.
+    let (client, _event, watched) = match process {
+        Some((client, event)) => (client, Some(event), None),
+        None => {
+            let device = enumerator.get_default_device(wasapi::Direction::Render)?;
+            let mut client = device.get_iaudioclient()?;
+            let mode = wasapi::StreamMode::PollingShared {
+                autoconvert: true,
+                buffer_duration_hns,
+            };
+            // Capture auf einem Render-Gerät = Loopback.
+            client.initialize_client(&stream_format(), wasapi::Direction::Capture, mode, None)?;
+            (client, None, Some(device.get_id()?))
+        }
     };
-    // Capture auf einem Render-Gerät = Loopback.
-    client.initialize_client(&format, wasapi::Direction::Capture, mode, None)?;
     let capture = client.get_audiocaptureclient()?;
     client.start_stream()?;
 
@@ -356,10 +411,11 @@ fn capture_default_device(
         thread::sleep(Duration::from_millis(10));
         // Wechselt nur das Standardgerät, liefert das alte weiter Daten (aber ohne Spielton): darum nachsehen.
         if tick % 200 == 0
+            && let Some(id) = &watched
             && enumerator
                 .get_default_device(wasapi::Direction::Render)?
                 .get_id()?
-                != id
+                != *id
         {
             return Err("Standardgerät gewechselt".into());
         }
@@ -377,12 +433,76 @@ fn capture_default_device(
             queue.resize(queue.len() + (due - have) * FRAME_BYTES, 0);
         }
         *sent += queue.len() / FRAME_BYTES;
-        if tx.send(queue.drain(..).collect()).is_err() {
+        let mut chunk: Vec<u8> = queue.drain(..).collect();
+        if let Some(mic) = mic {
+            mix(&mut chunk, &mut mic.lock().unwrap());
+        }
+        if tx.send(chunk).is_err() {
             return Ok(());
         }
     }
     Ok(())
 }
+
+/// Addiert Mikrofon-Samples auf den Spielton (beides f32). Fehlt Mikrofonton, bleibt der Rest, wie er ist.
+fn mix(chunk: &mut [u8], mic: &mut VecDeque<f32>) {
+    for sample in chunk.as_chunks_mut::<4>().0 {
+        let Some(m) = mic.pop_front() else { break };
+        *sample = (f32::from_le_bytes(*sample) + m)
+            .clamp(-1.0, 1.0)
+            .to_le_bytes();
+    }
+}
+
+/// Liest das Mikrofon nach `queue`, solange die Aufnahme sie hält. Gerät weg: neu versuchen.
+/// shortcut: Mikrofon und Spielton laufen auf getrennten Uhren; mehr als 200 ms Vorsprung werden verworfen
+/// statt nachgeregelt, reicht für Clips von unter zwei Minuten.
+fn capture_microphone(id: &str, queue: std::sync::Weak<Mutex<VecDeque<f32>>>) {
+    let _ = wasapi::initialize_mta();
+    let limit = SAMPLE_RATE * 2 / 5; // 200 ms in Samples (Stereo)
+    let run = || -> Result<(), Box<dyn std::error::Error>> {
+        let enumerator = wasapi::DeviceEnumerator::new()?;
+        let device = if id.is_empty() {
+            enumerator.get_default_device(wasapi::Direction::Capture)?
+        } else {
+            enumerator.get_device(id)?
+        };
+        let mut client = device.get_iaudioclient()?;
+        let mode = wasapi::StreamMode::PollingShared {
+            autoconvert: true,
+            buffer_duration_hns: 2_000_000,
+        };
+        client.initialize_client(&stream_format(), wasapi::Direction::Capture, mode, None)?;
+        let capture = client.get_audiocaptureclient()?;
+        client.start_stream()?;
+        let mut bytes = VecDeque::new();
+        loop {
+            thread::sleep(Duration::from_millis(10));
+            capture.read_from_device_to_deque(&mut bytes)?;
+            let Some(queue) = queue.upgrade() else {
+                return Ok(());
+            };
+            let mut q = queue.lock().unwrap();
+            let whole = bytes.len() / 4 * 4;
+            let raw: Vec<u8> = bytes.drain(..whole).collect();
+            q.extend(
+                raw.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b)),
+            );
+            let excess = q.len().saturating_sub(limit);
+            q.drain(..excess);
+        }
+    };
+    while queue.strong_count() > 0 {
+        if let Err(e) = run() {
+            eprintln!("Mikrofon: {e}");
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
 /// Segmente, die bis `start` oder später geschrieben wurden, in Aufnahme-Reihenfolge.
 fn segments_since(
     mut segs: Vec<(PathBuf, SystemTime)>,
@@ -653,7 +773,9 @@ fn event_kind(label: &str) -> i32 {
         "Baron" => 4,
         "Herald" => 5,
         "Sieg" => 6,
-        _ => 7,
+        "Assist" => 7,
+        "Tod" => 8,
+        _ => 9, // manueller Clip, unbekannt
     }
 }
 
@@ -716,12 +838,42 @@ fn save_favorites(clips: &Path, favorites: &HashSet<String>) {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 struct Settings {
     storage_limit_gb: f64, // 0 = kein Limit
     check_updates: bool,
     theme: i32, // 0 wie Windows, 1 hell, 2 dunkel
+
+    // Welche Highlights einen Clip auslösen
+    clip_kills: bool,
+    clip_multikills: bool,
+    clip_aces: bool,
+    clip_objectives: bool,
+    clip_victory: bool,
+    clip_assists: bool,
+    clip_deaths: bool,
+
+    // Clip-Länge in Sekunden vor und nach dem Highlight
+    pre_roll: u32,
+    post_roll: u32,
+
+    // Bild: Encoder 0 automatisch, 1 NVIDIA, 2 AMD, 3 Intel; Auflösung 0 nativ, 1 1080p, 2 720p;
+    // Qualität 0 hoch, 1 mittel, 2 niedrig
+    encoder: i32,
+    resolution: i32,
+    fps: u32,
+    quality: i32,
+
+    // Ton
+    game_audio_only: bool,
+    microphone: bool,
+    mic_device: String, // Geräte-ID, leer = Standardmikrofon
+
+    // Taste für manuellen Clip: 0 aus, 1 Alt+F10, 2 Alt+F9, 3 Strg+Umschalt+S
+    hotkey: i32,
+    // Ablage der Clips, leer = Videos\Clipr
+    clips_dir: String,
 }
 
 impl Default for Settings {
@@ -730,7 +882,245 @@ impl Default for Settings {
             storage_limit_gb: 0.0,
             check_updates: true,
             theme: 0,
+            clip_kills: true,
+            clip_multikills: true,
+            clip_aces: true,
+            clip_objectives: true,
+            clip_victory: true,
+            clip_assists: false,
+            clip_deaths: false,
+            pre_roll: 15,
+            post_roll: 5,
+            encoder: 0,
+            resolution: 0,
+            fps: 60,
+            quality: 0,
+            game_audio_only: true,
+            microphone: false,
+            mic_device: String::new(),
+            hotkey: 1,
+            clips_dir: String::new(),
         }
+    }
+}
+
+impl Settings {
+    /// Soll dieses Highlight einen Clip auslösen? Manuelle Clips immer.
+    fn wants(&self, label: &str) -> bool {
+        match label {
+            "Kill" => self.clip_kills,
+            "Doublekill" | "Triplekill" | "Quadrakill" | "Pentakill" => self.clip_multikills,
+            "Ace" => self.clip_aces,
+            "Dragon" | "Baron" | "Herald" => self.clip_objectives,
+            "Sieg" => self.clip_victory,
+            "Assist" => self.clip_assists,
+            "Tod" => self.clip_deaths,
+            _ => true,
+        }
+    }
+
+    /// Vorlauf und Nachlauf, auf das begrenzt, was der Ringpuffer hält.
+    fn roll(&self) -> (Duration, Duration) {
+        (
+            Duration::from_secs(self.pre_roll.clamp(5, 30) as u64),
+            Duration::from_secs(self.post_roll.clamp(2, 15) as u64),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Vendor {
+    Nvidia,
+    Amd,
+    Intel,
+}
+
+impl Vendor {
+    fn name(self) -> &'static str {
+        match self {
+            Vendor::Nvidia => "NVIDIA",
+            Vendor::Amd => "AMD",
+            Vendor::Intel => "Intel",
+        }
+    }
+
+    /// Hardware-Encoder und Qualitätsparameter (Qualität 0 hoch, 1 mittel, 2 niedrig).
+    fn encoder_args(self, quality: i32, gop: u32) -> Vec<String> {
+        let q = [23, 27, 31][quality.clamp(0, 2) as usize].to_string();
+        let gop = gop.to_string();
+        let args: Vec<&str> = match self {
+            Vendor::Nvidia => vec![
+                "-c:v",
+                "hevc_nvenc",
+                "-preset",
+                "p4",
+                "-rc",
+                "vbr",
+                "-cq",
+                &q,
+                "-b:v",
+                "0",
+            ],
+            Vendor::Amd => vec![
+                "-c:v", "hevc_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", &q, "-qp_p", &q,
+            ],
+            Vendor::Intel => vec![
+                "-c:v",
+                "hevc_qsv",
+                "-preset",
+                "medium",
+                "-global_quality",
+                &q,
+            ],
+        };
+        args.into_iter()
+            .chain(["-g", &gop])
+            .map(String::from)
+            .collect()
+    }
+}
+
+/// Hersteller der ersten Grafikkarte (die, deren Bildschirme ddagrab aufnimmt).
+fn gpu_vendor() -> Option<Vendor> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let desc = unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .ok()?
+            .EnumAdapters1(0)
+            .ok()?
+            .GetDesc1()
+            .ok()?
+    };
+    match desc.VendorId {
+        0x10DE => Some(Vendor::Nvidia),
+        0x1002 | 0x1022 => Some(Vendor::Amd),
+        0x8086 => Some(Vendor::Intel),
+        _ => None,
+    }
+}
+
+/// Encoder laut Einstellung; „automatisch“ nimmt die erkannte Grafikkarte, sonst NVIDIA.
+fn chosen_vendor(settings: &Settings) -> Vendor {
+    match settings.encoder {
+        1 => Vendor::Nvidia,
+        2 => Vendor::Amd,
+        3 => Vendor::Intel,
+        _ => gpu_vendor().unwrap_or(Vendor::Nvidia),
+    }
+}
+
+/// Aufnahmegeräte als (ID, Name), für die Mikrofonauswahl.
+fn microphones() -> Vec<(String, String)> {
+    let _ = wasapi::initialize_mta();
+    let Ok(collection) = wasapi::DeviceEnumerator::new()
+        .and_then(|e| e.get_device_collection(wasapi::Direction::Capture))
+    else {
+        return Vec::new();
+    };
+    let count = collection.get_nbr_devices().unwrap_or(0);
+    (0..count)
+        .filter_map(|i| {
+            let device = collection.get_device_at_index(i).ok()?;
+            Some((device.get_id().ok()?, device.get_friendlyname().ok()?))
+        })
+        .collect()
+}
+
+fn default_clips_dir() -> PathBuf {
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
+        .join("Videos")
+        .join("Clipr")
+}
+
+/// Aktueller Clip-Ordner aus den Einstellungen (wird zur Laufzeit geändert, darum jedes Mal frisch).
+fn clips_dir() -> PathBuf {
+    let custom = load_settings().clips_dir;
+    let dir = if custom.trim().is_empty() {
+        default_clips_dir()
+    } else {
+        PathBuf::from(custom)
+    };
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// Startet Clipr mit Windows? Derselbe Eintrag wie im Installer, damit beide zusammenpassen.
+fn autostart_enabled() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::{HSTRING, w};
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(RUN_KEY),
+            w!("Clipr"),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            None,
+        )
+        .is_ok()
+    }
+}
+
+fn set_autostart(on: bool) {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW,
+    };
+    use windows::core::{HSTRING, w};
+    unsafe {
+        if on {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let value: Vec<u16> = format!("\"{}\" --tray", exe.display())
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(RUN_KEY),
+                w!("Clipr"),
+                REG_SZ.0,
+                Some(value.as_ptr() as *const _),
+                (value.len() * 2) as u32,
+            );
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), w!("Clipr"));
+        }
+    }
+}
+
+/// Windows-Dialog „Ordner auswählen“. `None`, wenn abgebrochen.
+fn pick_folder(start: &Path) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        SIGDN_FILESYSPATH,
+    };
+    use windows::core::HSTRING;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog
+            .SetOptions(dialog.GetOptions().ok()? | FOS_PICKFOLDERS)
+            .ok()?;
+        if let Ok(item) =
+            SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_os_str()), None)
+        {
+            let _ = dialog.SetFolder(&item);
+        }
+        dialog.Show(None).ok()?;
+        let path = dialog
+            .GetResult()
+            .ok()?
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .ok()?;
+        let result = PathBuf::from(path.to_string().ok()?);
+        windows::Win32::System::Com::CoTaskMemFree(Some(path.0 as *const _));
+        Some(result)
     }
 }
 
@@ -966,21 +1356,22 @@ fn plan_highlight(
     at: SystemTime,
     game_time: f64,
     label: String,
+    (pre, post): (Duration, Duration),
 ) -> Option<Pending> {
     let event = (at, game_time, label.clone());
     if let Some(p) = pending
         .as_mut()
         .filter(|p| now.duration_since(p.first) < MAX_MERGE)
     {
-        p.deadline = now + POST_ROLL;
+        p.deadline = now + post;
         p.label = label;
         p.events.push(event);
         return None;
     }
     pending.replace(Pending {
-        start: at - PRE_ROLL,
+        start: at - pre,
         first: now,
-        deadline: now + POST_ROLL,
+        deadline: now + post,
         label,
         events: vec![event],
     })
@@ -990,10 +1381,12 @@ enum Update {
     Recording(bool),
     Saved(String),
     Error(String),
+    Notice(String),
 }
 
 /// Läuft im Hintergrund-Thread: wartet auf League, nimmt auf und speichert Highlights.
-fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
+/// `hotkeys` liefert den Zeitpunkt jedes Drucks auf die Clip-Taste.
+fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<SystemTime>) {
     let buffer = std::env::temp_dir().join("clipr-buffer");
     // Die API läuft nur lokal mit Riots selbstsigniertem Zertifikat.
     // shortcut: Prüfung aus statt riotgames.pem zu pinnen, okay solange nur 127.0.0.1 angefragt wird.
@@ -1013,35 +1406,39 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
     let mut pending: Option<Pending> = None;
     let mut log: Option<GameLog> = None;
     let mut misses = 0u32; // Fehlversuche in Folge
-    let save =
-        |log: &mut Option<GameLog>, p: Pending| match save_clip(&buffer, &clips, p.start, &p.label)
-        {
-            Ok((path, clip_start)) => {
-                if let Some(log) = log.as_mut() {
-                    let clip = path
-                        .file_name()
+    let mut clock: Option<(f64, SystemTime)> = None; // letzte Spielzeit und wann sie galt
+    let save = |log: &mut Option<GameLog>, p: Pending| match save_clip(
+        &buffer,
+        &clips_dir(),
+        p.start,
+        &p.label,
+    ) {
+        Ok((path, clip_start)) => {
+            if let Some(log) = log.as_mut() {
+                let clip = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                for (at, game_time, label) in p.events {
+                    let offset = at
+                        .duration_since(clip_start)
                         .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    for (at, game_time, label) in p.events {
-                        let offset = at
-                            .duration_since(clip_start)
-                            .unwrap_or_default()
-                            .as_secs_f64();
-                        log.events.push(LoggedEvent {
-                            game_time,
-                            label,
-                            clip: clip.clone(),
-                            offset,
-                        });
-                    }
-                    write_log(&clips, log);
+                        .as_secs_f64();
+                    log.events.push(LoggedEvent {
+                        game_time,
+                        label,
+                        clip: clip.clone(),
+                        offset,
+                    });
                 }
-                enforce_limit(&clips); // neuer Clip kann das Speicherlimit überschreiten
-                notify(Update::Saved(p.label));
+                write_log(&clips_dir(), log);
             }
-            Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
-        };
+            enforce_limit(&clips_dir()); // neuer Clip kann das Speicherlimit überschreiten
+            notify(Update::Saved(p.label));
+        }
+        Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
+    };
 
     loop {
         let game = agent
@@ -1051,8 +1448,9 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
         match game {
             Ok(game) => {
                 misses = 0;
+                clock = Some((game.game_data.game_time, SystemTime::now()));
                 if recorder.is_none() {
-                    match start_recorder(&buffer) {
+                    match start_recorder(&buffer, &load_settings()) {
                         Ok(child) => {
                             recorder = Some(child);
                             watcher = Watcher::default();
@@ -1084,12 +1482,21 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                         .into();
                     }
                 }
+                let settings = load_settings();
                 for (ago, label) in watcher.poll(&game) {
+                    if !settings.wants(&label) {
+                        continue;
+                    }
                     let game_time = game.game_data.game_time - ago.as_secs_f64();
                     let at = SystemTime::now() - ago;
-                    if let Some(done) =
-                        plan_highlight(&mut pending, Instant::now(), at, game_time, label)
-                    {
+                    if let Some(done) = plan_highlight(
+                        &mut pending,
+                        Instant::now(),
+                        at,
+                        game_time,
+                        label,
+                        settings.roll(),
+                    ) {
                         save(&mut log, done);
                     }
                 }
@@ -1102,6 +1509,7 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                     misses < GAME_OVER_AFTER
                 } => {}
             Err(_) => {
+                clock = None;
                 if let Some(mut child) = recorder.take() {
                     if let Some(p) = pending.take() {
                         save(&mut log, p);
@@ -1110,10 +1518,28 @@ fn record_loop(clips: PathBuf, notify: impl Fn(Update)) {
                     let _ = child.wait();
                     // Endstand (Länge, Ergebnis) festhalten, aber nur für Spiele mit Highlights.
                     if let Some(l) = log.take().filter(|l| !l.events.is_empty()) {
-                        write_log(&clips, &l);
+                        write_log(&clips_dir(), &l);
                     }
                     notify(Update::Recording(false));
                 }
+            }
+        }
+        for at in hotkeys.try_iter() {
+            match clock.filter(|_| recorder.is_some()) {
+                Some((time, when)) => {
+                    let game_time = time
+                        + at.duration_since(when)
+                            .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64());
+                    let roll = load_settings().roll();
+                    let label = "Clip".to_string();
+                    if let Some(done) =
+                        plan_highlight(&mut pending, Instant::now(), at, game_time, label, roll)
+                    {
+                        save(&mut log, done);
+                    }
+                    notify(Update::Notice("Clip wird gespeichert".into()));
+                }
+                None => notify(Update::Notice("Kein Spiel läuft, nichts zu clippen".into())),
             }
         }
         if pending
@@ -1146,7 +1572,6 @@ struct State {
 
 struct App {
     window: slint::Weak<AppWindow>,
-    clips: PathBuf,
     state: RefCell<State>,
     resize_timer: slint::Timer,
 }
@@ -1160,8 +1585,8 @@ impl App {
 
     /// Spiele neu einlesen und die Auswahl möglichst behalten.
     fn reload(self: &Rc<Self>) {
-        let favorites = load_favorites(&self.clips);
-        let games = load_games(&self.clips, &favorites);
+        let favorites = load_favorites(&clips_dir());
+        let games = load_games(&clips_dir(), &favorites);
         let w = self.window();
         let now = SystemTime::now();
         let (today, yesterday) = (
@@ -1230,7 +1655,7 @@ impl App {
             .into(),
         );
         w.set_game_deletable(!game.id.is_empty() && game.id != FAVORITES);
-        let favorites = load_favorites(&self.clips);
+        let favorites = load_favorites(&clips_dir());
         // Ohne Spielprotokoll gibt es keine Spielzeit: dann die Clips gleichmäßig auf der Leiste verteilen.
         let timed = game.length > 0.0;
         w.set_game_length(
@@ -1265,7 +1690,7 @@ impl App {
                 label: e.label.clone().into(),
                 kind: event_kind(&e.label),
                 favorite: favorites.contains(&e.clip),
-                path: self.clips.join(&e.clip).to_string_lossy().as_ref().into(),
+                path: clips_dir().join(&e.clip).to_string_lossy().as_ref().into(),
                 offset: e.offset as f32,
                 pos: positions[i] as f32,
             })
@@ -1299,7 +1724,7 @@ impl App {
             state.clip = None;
             return;
         };
-        let path = self.clips.join(&event.clip);
+        let path = clips_dir().join(&event.clip);
         let Some(info) = player::probe(&path) else {
             drop(state);
             show_notice(&w, "Clip lässt sich nicht lesen");
@@ -1390,12 +1815,12 @@ impl App {
         else {
             return;
         };
-        let mut favorites = load_favorites(&self.clips);
+        let mut favorites = load_favorites(&clips_dir());
         let added = favorites.insert(name.clone());
         if !added {
             favorites.remove(&name);
         }
-        save_favorites(&self.clips, &favorites);
+        save_favorites(&clips_dir(), &favorites);
         self.reload();
         show_notice(
             &self.window(),
@@ -1420,18 +1845,18 @@ impl App {
             return;
         };
         self.stop(); // FFmpeg hält den gerade gezeigten Clip offen
-        let (doomed, kept) = game_deletion(&game, &load_favorites(&self.clips));
+        let (doomed, kept) = game_deletion(&game, &load_favorites(&clips_dir()));
         let files: Vec<PathBuf> = doomed
             .iter()
             .flat_map(|c| {
-                let mp4 = self.clips.join(c);
+                let mp4 = clips_dir().join(c);
                 [mp4.with_extension("jpg"), mp4]
             })
             .filter(|p| p.exists())
             .collect();
         let ok = files.is_empty() || recycle(&files);
         if ok && kept == 0 {
-            let _ = fs::remove_file(self.clips.join("games").join(format!("{}.json", game.id)));
+            let _ = fs::remove_file(clips_dir().join("games").join(format!("{}.json", game.id)));
         }
         w.set_selected_event(-1);
         self.reload();
@@ -1448,29 +1873,107 @@ impl App {
     fn open_settings(&self) {
         let w = self.window();
         let s = load_settings();
+        w.set_theme_mode(s.theme);
+        // Highlights
+        w.set_clip_kills(s.clip_kills);
+        w.set_clip_multikills(s.clip_multikills);
+        w.set_clip_aces(s.clip_aces);
+        w.set_clip_objectives(s.clip_objectives);
+        w.set_clip_victory(s.clip_victory);
+        w.set_clip_assists(s.clip_assists);
+        w.set_clip_deaths(s.clip_deaths);
+        w.set_pre_roll(s.pre_roll as i32);
+        w.set_post_roll(s.post_roll as i32);
+        w.set_hotkey(s.hotkey);
+        // Aufnahme
+        w.set_encoder(s.encoder);
+        w.set_gpu_name(gpu_vendor().map_or("nicht erkannt", Vendor::name).into());
+        w.set_resolution(s.resolution);
+        w.set_fps(s.fps as i32);
+        w.set_quality(s.quality);
+        // Ton
+        w.set_game_audio_only(s.game_audio_only);
+        w.set_microphone(s.microphone);
+        let mics = microphones();
+        let index = mics
+            .iter()
+            .position(|(id, _)| *id == s.mic_device)
+            .map_or(0, |i| i + 1);
+        let names: Vec<slint::SharedString> = std::iter::once("Standardmikrofon".into())
+            .chain(mics.iter().map(|(_, name)| name.as_str().into()))
+            .collect();
+        w.set_mic_devices(Rc::new(slint::VecModel::from(names)).into());
+        w.set_mic_index(index as i32);
+        // Speicher und System
+        w.set_clips_folder(clips_dir().to_string_lossy().as_ref().into());
         w.set_limit_enabled(s.storage_limit_gb > 0.0);
         w.set_limit_gb(if s.storage_limit_gb > 0.0 {
             s.storage_limit_gb.round() as i32
         } else {
             50
         });
-        let used: u64 = clip_sizes(&self.clips).iter().map(|c| c.1).sum();
+        let used: u64 = clip_sizes(&clips_dir()).iter().map(|c| c.1).sum();
         w.set_storage_used(format!("Belegt: {}", gigabytes(used)).into());
+        w.set_autostart(autostart_enabled());
         w.set_check_updates(s.check_updates);
-        w.set_theme_mode(s.theme);
         w.set_settings_open(true);
     }
 
-    fn apply_settings(self: &Rc<Self>, enabled: bool, gb: i32, check_updates: bool, theme: i32) {
+    fn choose_folder(&self) {
         let w = self.window();
-        save_settings(&Settings {
-            storage_limit_gb: if enabled { gb.max(1) as f64 } else { 0.0 },
-            check_updates,
-            theme,
-        });
-        w.set_dark(use_dark(&load_settings()));
+        if let Some(dir) = pick_folder(Path::new(w.get_clips_folder().as_str())) {
+            w.set_clips_folder(dir.to_string_lossy().as_ref().into());
+        }
+    }
+
+    fn apply_settings(self: &Rc<Self>) {
+        let w = self.window();
+        let mics = microphones();
+        let folder = w.get_clips_folder().to_string();
+        let settings = Settings {
+            storage_limit_gb: if w.get_limit_enabled() {
+                w.get_limit_gb().max(1) as f64
+            } else {
+                0.0
+            },
+            check_updates: w.get_check_updates(),
+            theme: w.get_theme_mode(),
+            clip_kills: w.get_clip_kills(),
+            clip_multikills: w.get_clip_multikills(),
+            clip_aces: w.get_clip_aces(),
+            clip_objectives: w.get_clip_objectives(),
+            clip_victory: w.get_clip_victory(),
+            clip_assists: w.get_clip_assists(),
+            clip_deaths: w.get_clip_deaths(),
+            pre_roll: w.get_pre_roll().clamp(5, 30) as u32,
+            post_roll: w.get_post_roll().clamp(2, 15) as u32,
+            encoder: w.get_encoder(),
+            resolution: w.get_resolution(),
+            fps: if w.get_fps() == 30 { 30 } else { 60 },
+            quality: w.get_quality(),
+            game_audio_only: w.get_game_audio_only(),
+            microphone: w.get_microphone(),
+            mic_device: match w.get_mic_index() {
+                i if i > 0 => mics
+                    .get(i as usize - 1)
+                    .map(|(id, _)| id.clone())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            },
+            hotkey: w.get_hotkey(),
+            // Standardordner nicht fest eintragen, damit er mit dem Benutzerprofil wandert
+            clips_dir: if Path::new(&folder) == default_clips_dir() {
+                String::new()
+            } else {
+                folder
+            },
+        };
+        save_settings(&settings);
+        set_autostart(w.get_autostart());
+        hotkey::register(settings.hotkey);
+        w.set_dark(use_dark(&settings));
         self.stop(); // ein laufender Clip ließe sich nicht löschen
-        let deleted = enforce_limit(&self.clips);
+        let deleted = enforce_limit(&clips_dir());
         w.set_settings_open(false);
         self.reload();
         show_notice(
@@ -1572,10 +2075,6 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(()); // die laufende Instanz zeigt jetzt ihr Fenster
     };
     kill_children_on_exit();
-    let clips = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
-        .join("Videos")
-        .join("Clipr");
-    let _ = fs::create_dir_all(&clips);
 
     let window = AppWindow::new()?;
     window.set_app_version(update::CURRENT.into());
@@ -1583,11 +2082,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let tray = Tray::new()?;
     let app = Rc::new(App {
         window: window.as_weak(),
-        clips: clips.clone(),
         state: RefCell::default(),
         resize_timer: slint::Timer::default(),
     });
-    enforce_limit(&clips); // Limit kann seit dem letzten Start gesenkt oder überschritten worden sein
+    enforce_limit(&clips_dir()); // Limit kann seit dem letzten Start gesenkt oder überschritten worden sein
     app.reload();
 
     let a = app.clone();
@@ -1606,9 +2104,8 @@ fn main() -> Result<(), slint::PlatformError> {
             .raw_arg(format!("/select,\"{path}\""))
             .spawn();
     });
-    let dir = clips.clone();
-    window.on_open_folder(move || {
-        let _ = Command::new("explorer").arg(&dir).spawn();
+    window.on_open_folder(|| {
+        let _ = Command::new("explorer").arg(clips_dir()).spawn();
     });
     let weak = window.as_weak();
     window.on_copy(move |path| {
@@ -1667,33 +2164,40 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    let (weak, tray_weak, dir) = (window.as_weak(), tray.as_weak(), clips.clone());
+    let (pressed, hotkeys) = std::sync::mpsc::channel();
+    hotkey::init(pressed);
+    hotkey::register(load_settings().hotkey);
+    let (weak, tray_weak) = (window.as_weak(), tray.as_weak());
     thread::spawn(move || {
-        record_loop(dir, move |update| {
-            let tray_weak = tray_weak.clone();
-            let _ = weak.upgrade_in_event_loop(move |w| match update {
-                Update::Recording(on) => {
-                    w.set_recording(on);
-                    w.set_status(
-                        if on {
-                            "Aufnahme läuft"
-                        } else {
-                            "Wartet auf ein League-Spiel"
+        record_loop(
+            move |update| {
+                let tray_weak = tray_weak.clone();
+                let _ = weak.upgrade_in_event_loop(move |w| match update {
+                    Update::Recording(on) => {
+                        w.set_recording(on);
+                        w.set_status(
+                            if on {
+                                "Aufnahme läuft"
+                            } else {
+                                "Wartet auf ein League-Spiel"
+                            }
+                            .into(),
+                        );
+                        if let Some(t) = tray_weak.upgrade() {
+                            t.set_recording(on);
                         }
-                        .into(),
-                    );
-                    if let Some(t) = tray_weak.upgrade() {
-                        t.set_recording(on);
                     }
-                }
-                Update::Saved(label) => {
-                    w.invoke_reload();
-                    w.set_clip_saved(w.get_clip_saved() + 1); // Ring am Aufnahme-Punkt
-                    show_notice(&w, &format!("{label} gespeichert"));
-                }
-                Update::Error(msg) => w.set_status(msg.into()),
-            });
-        })
+                    Update::Saved(label) => {
+                        w.invoke_reload();
+                        w.set_clip_saved(w.get_clip_saved() + 1); // Ring am Aufnahme-Punkt
+                        show_notice(&w, &format!("{label} gespeichert"));
+                    }
+                    Update::Error(msg) => w.set_status(msg.into()),
+                    Update::Notice(msg) => show_notice(&w, &msg),
+                });
+            },
+            hotkeys,
+        )
     });
     // Update-Prüfung: 15 s nach dem Start, danach täglich, nur wenn in den Einstellungen erlaubt.
     let found: Arc<Mutex<Option<update::Release>>> = Arc::default();
@@ -1744,9 +2248,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let a = app.clone();
     window.on_open_settings(move || a.open_settings());
     let a = app.clone();
-    window.on_apply_settings(move |enabled, gb, updates, theme| {
-        a.apply_settings(enabled, gb, updates, theme)
-    });
+    window.on_apply_settings(move || a.apply_settings());
+    let a = app.clone();
+    window.on_choose_folder(move || a.choose_folder());
     // Nach Maximieren oder Größerziehen: kurz warten, bis die Größe steht, dann an gleicher Stelle neu dekodieren.
     let weak_app = Rc::downgrade(&app);
     window.on_screen_resized(move || {
@@ -1837,7 +2341,8 @@ mod tests {
             {"EventID": 3, "EventName": "Multikill", "EventTime": 101.0, "KillerName": "jonas", "KillStreak": 2},
             {"EventID": 4, "EventName": "DragonKill", "EventTime": 120.0, "KillerName": "Gegner", "Assisters": ["Jonas#EUW"]},
             {"EventID": 5, "EventName": "Ace", "EventTime": 130.0, "AcingTeam": "CHAOS"},
-            {"EventID": 6, "EventName": "GameEnd", "EventTime": 140.0, "Result": "Win"}
+            {"EventID": 6, "EventName": "GameEnd", "EventTime": 140.0, "Result": "Win"},
+            {"EventID": 7, "EventName": "ChampionKill", "EventTime": 125.0, "KillerName": "Mitspieler", "VictimName": "Gegner", "Assisters": ["Jonas"]}
         ]},
         "gameData": {"gameTime": 141.0}
     }"#;
@@ -1851,7 +2356,34 @@ mod tests {
             .iter()
             .filter_map(|e| highlight(e, &game))
             .collect();
-        assert_eq!(labels, ["Kill", "Doublekill", "Dragon", "Sieg"]);
+        assert_eq!(
+            labels,
+            ["Kill", "Tod", "Doublekill", "Dragon", "Sieg", "Assist"]
+        );
+        // Tode und Assists sind anfangs aus
+        let wanted: Vec<_> = labels
+            .iter()
+            .filter(|l| Settings::default().wants(l))
+            .collect();
+        assert_eq!(wanted, ["Kill", "Doublekill", "Dragon", "Sieg"]);
+    }
+
+    #[test]
+    fn mixes_microphone_into_game_audio() {
+        let mut chunk: Vec<u8> = [0.25f32, 0.9, -0.5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut mic = VecDeque::from([0.5f32, 0.5]);
+        mix(&mut chunk, &mut mic);
+        let out: Vec<f32> = chunk
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(out, [0.75, 1.0, -0.5]); // begrenzt auf 1.0, ohne Mikrofonton unverändert
+        assert!(mic.is_empty());
     }
 
     #[test]
@@ -1864,7 +2396,7 @@ mod tests {
         );
         assert!(w.poll(&game).is_empty(), "nichts doppelt melden");
         game.events.list.push(Event {
-            event_id: 7,
+            event_id: 8,
             event_name: "ChampionKill".into(),
             event_time: 139.0,
             killer_name: "Jonas".into(),
@@ -1875,6 +2407,33 @@ mod tests {
         assert_eq!(hits[0], (Duration::from_secs(2), "Kill".to_string()));
     }
 
+    /// Prozess-Loopback (Nur-Spielsound) und Mikrofon an echten Geräten: `cargo test -- --ignored`
+    #[test]
+    #[ignore]
+    fn opens_process_loopback_and_microphone() {
+        wasapi::initialize_mta().ok().unwrap();
+        let mut client =
+            wasapi::AudioClient::new_application_loopback_client(std::process::id(), true).unwrap();
+        let mode = wasapi::StreamMode::EventsShared {
+            autoconvert: true,
+            buffer_duration_hns: 2_000_000,
+        };
+        client
+            .initialize_client(&stream_format(), wasapi::Direction::Capture, mode, None)
+            .unwrap();
+        let _event = client.set_get_eventhandle().unwrap();
+        client.start_stream().unwrap();
+
+        let mics = microphones();
+        assert!(!mics.is_empty(), "kein Mikrofon gefunden");
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let weak = Arc::downgrade(&queue);
+        let id = mics[0].0.clone();
+        thread::spawn(move || capture_microphone(&id, weak));
+        thread::sleep(Duration::from_millis(500));
+        assert!(!queue.lock().unwrap().is_empty(), "Mikrofon liefert nichts");
+    }
+
     /// Echte Aufnahme mit Bildschirm, GPU und Sound: `cargo test -- --ignored`
     #[test]
     #[ignore]
@@ -1883,7 +2442,7 @@ mod tests {
         let buffer = dir.join("buffer");
         fs::create_dir_all(&dir).unwrap();
         let start = SystemTime::now();
-        let mut child = start_recorder(&buffer).unwrap();
+        let mut child = start_recorder(&buffer, &Settings::default()).unwrap();
         thread::sleep(Duration::from_secs(7));
         let (clip, _) = save_clip(&buffer, &dir, start, "Smoke").unwrap();
         let _ = child.kill();
@@ -1982,7 +2541,8 @@ mod tests {
             10
         );
         assert_eq!(event_kind("Pentakill"), 1);
-        assert_eq!(event_kind("Testclip"), 7);
+        assert_eq!(event_kind("Tod"), 8);
+        assert_eq!(event_kind("Clip"), 9);
     }
 
     #[test]
@@ -2041,7 +2601,8 @@ mod tests {
         let t0 = Instant::now();
         let at = SystemTime::now();
         let mut pending = None;
-        assert!(plan_highlight(&mut pending, t0, at, 100.0, "Kill".into()).is_none());
+        let roll = Settings::default().roll();
+        assert!(plan_highlight(&mut pending, t0, at, 100.0, "Kill".into(), roll).is_none());
         // 3 s später: Doublekill hängt sich an, der Clip läuft länger
         assert!(
             plan_highlight(
@@ -2049,15 +2610,17 @@ mod tests {
                 t0 + Duration::from_secs(3),
                 at,
                 103.0,
-                "Doublekill".into()
+                "Doublekill".into(),
+                roll
             )
             .is_none()
         );
         let p = pending.as_ref().unwrap();
         assert_eq!((p.label.as_str(), p.events.len()), ("Doublekill", 2));
-        assert_eq!(p.deadline, t0 + Duration::from_secs(3) + POST_ROLL);
+        assert_eq!(p.deadline, t0 + Duration::from_secs(3) + roll.1);
         // nach MAX_MERGE: neuer Clip, der alte kommt zum Speichern zurück
-        let done = plan_highlight(&mut pending, t0 + MAX_MERGE, at, 140.0, "Ace".into()).unwrap();
+        let done =
+            plan_highlight(&mut pending, t0 + MAX_MERGE, at, 140.0, "Ace".into(), roll).unwrap();
         assert_eq!(done.events.len(), 2);
         assert_eq!(pending.unwrap().label, "Ace");
     }

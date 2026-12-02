@@ -14,12 +14,12 @@ No paywall. No cloud. No ads. No account.
 
 </div>
 
-Clipr sits in your system tray and keeps the last 60 seconds of your game in a rolling buffer. When you get a kill, a multikill, an ace, an objective or a win, it saves that moment as an MP4. No hotkey needed. Afterwards you can watch every highlight on a timeline of the match and share it to Discord with one click.
+Clipr sits in your system tray and keeps the last 90 seconds of your game in a rolling buffer. When you get a kill, a multikill, an ace, an objective or a win, it saves that moment as an MP4. No hotkey needed, though Alt+F10 saves a clip whenever you want one. Afterwards you can watch every highlight on a timeline of the match and share it to Discord with one click.
 
 ## Features
 
 - **Automatic highlights:** kills, double to penta kills, aces, Dragon/Baron/Herald and victories, detected through Riot's official Live Client Data API
-- **Light on resources:** around 30 MB of RAM, the GPU does the encoding (NVENC), and saving a clip is a lossless remux that takes under a second
+- **Light on resources:** around 30 MB of RAM, the GPU does the encoding (NVIDIA, AMD or Intel), and saving a clip is a lossless remux that takes under a second
 - **Match timeline:** every game gets a timeline with an icon per highlight, plus a built-in player
 - **Light and dark mode:** follows Windows, or pick one in the settings
 - **Only the game:** Clipr records just the League window, not Discord or your browser next to it
@@ -37,7 +37,7 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 
 To update, click *Update* in the title bar when it appears, or run the newer installer over the old one. Uninstalling from *Settings → Apps* keeps your clips in `Videos\Clipr`. Prefer no installer? [`clipr-windows-x64.zip`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-windows-x64.zip) is the portable version.
 
-**Requirements:** Windows 10 (version 2004 or later) or Windows 11, and an NVIDIA GPU with NVENC. AMD and Intel support is on the [roadmap](#roadmap).
+**Requirements:** Windows 10 (version 2004 or later) or Windows 11, and a graphics card with hardware HEVC encoding: NVIDIA (GTX 950 or newer), AMD (RX 400 or newer) or Intel (6th generation or newer). AMD and Intel are untested so far; please report how they work.
 
 > [!TIP]
 > Run League in **borderless** mode. Exclusive fullscreen can stop screen capture on some systems.
@@ -58,14 +58,14 @@ The interface is currently in German. Translations are welcome, see [CONTRIBUTIN
 
 ## How it works
 
-FFmpeg captures the League window with `ddagrab` and encodes on the GPU into 2-second segments, forming a 60-second ring buffer. Clipr supplies the game audio through WASAPI loopback, polls the League client's local API once per second, and stitches the matching segments into a clip without re-encoding. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+FFmpeg captures the League window with `ddagrab` and encodes on the GPU into 2-second segments, forming a 90-second ring buffer. Clipr supplies the game audio (and optionally your microphone) through WASAPI, polls the League client's local API once per second, and stitches the matching segments into a clip without re-encoding. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Roadmap
 
-- [ ] AMD (AMF) and Intel (Quick Sync) encoders
-- [ ] Start with Windows
-- [ ] Microphone track
-- [ ] More settings (clip length, quality, which events to clip)
+- [x] AMD (AMF) and Intel (Quick Sync) encoders
+- [x] Start with Windows
+- [x] Microphone track
+- [x] More settings (clip length, quality, which events to clip)
 - [ ] English UI and translations
 - [ ] More games
 

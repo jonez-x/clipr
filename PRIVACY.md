@@ -8,6 +8,8 @@ Clipr runs entirely on your computer. It has no account, no telemetry, no analyt
 - **Game logs:** champion, result, game length and highlight times, in `Videos\Clipr\games`
 - **Favorites and settings:** `Videos\Clipr\favorites.json` and `%APPDATA%\Clipr\settings.json`
 
+- **Microphone:** only if you turn on *Mikrofon aufnehmen* in the settings, and only while a League game is being recorded. It ends up in your clips and nowhere else.
+
 Clipr never sends any of this anywhere. Sharing a clip only copies the file to your clipboard; where you paste it is up to you.
 
 ## Network connections

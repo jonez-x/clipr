@@ -1,6 +1,6 @@
 ﻿Privacy
 
-Clipr runs entirely on your computer. There is no account, no telemetry and no uploads. Recordings, clips, game logs, favorites and settings never leave your computer.
+Clipr runs entirely on your computer. There is no account, no telemetry and no uploads. Recordings, clips, game logs, favorites and settings never leave your computer. The microphone is only recorded if you turn it on in the settings.
 
 Clipr makes only two kinds of connections:
 

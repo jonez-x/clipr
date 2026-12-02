@@ -1,4 +1,4 @@
-import { Slider, ListView, Switch, SpinBox, Palette } from "std-widgets.slint";
+import { Slider, ListView, Switch, SpinBox, Palette, ScrollView, ComboBox } from "std-widgets.slint";
 // IBM Plex (SIL OFL, siehe fonts/OFL.txt) wird eingebettet: gleiches Schriftbild auf jedem PC.
 import "fonts/IBMPlexSans-Regular.ttf";
 import "fonts/IBMPlexSans-Medium.ttf";
@@ -58,6 +58,8 @@ global Icons {
             : kind == 4 ? @image-url("icons/crown.svg")
             : kind == 5 ? @image-url("icons/eye.svg")
             : kind == 6 ? @image-url("icons/flag.svg")
+            : kind == 7 ? @image-url("icons/user-plus.svg")
+            : kind == 8 ? @image-url("icons/skull.svg")
             : @image-url("icons/film.svg")
     }
 }
@@ -196,6 +198,108 @@ component Segment inherits Rectangle {
         }
     }
     if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
+}
+
+// Segmente in einer Leiste: genau eine Option ist gewählt.
+component Choice inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    callback changed(int);
+    height: 36px;
+    border-radius: 10px;
+    background: Theme.raised;
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 4px;
+        for o[i] in root.options: Segment {
+            text: o;
+            selected: i == root.selected;
+            clicked => { root.changed(i); }
+        }
+    }
+}
+
+// Ein Highlight-Typ zum An- und Abwählen: gewählt hell gefüllt, sonst nur umrandet.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> on;
+    height: 32px;
+    width: label.preferred-width + 28px;
+    border-radius: 8px;
+    background: on ? (touch.has-hover ? Theme.primary-hover : Theme.text) : touch.has-hover ? Theme.raised : Theme.card;
+    border-width: on ? 0 : 1px;
+    border-color: Theme.hairline;
+    transform-scale-x: touch.pressed ? 96% : 100%;
+    transform-scale-y: touch.pressed ? 96% : 100%;
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate transform-scale-x, transform-scale-y { duration: 90ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    accessible-role: checkbox;
+    accessible-label: text;
+    accessible-checked: on;
+    accessible-action-default => { on = !on; }
+    label := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: 500;
+        color: root.on ? Theme.page : Theme.text-2;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.on = !root.on; }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.on = !root.on; return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
+}
+
+// Überschrift eines Abschnitts im Einstellungs-Dialog.
+component SectionTitle inherits Text {
+    font-size: 12px;
+    font-weight: 500;
+    color: Theme.muted;
+}
+
+// Eine Einstellung: Name, optional ein Satz Erklärung, rechts ein Schalter.
+component ToggleRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <bool> checked;
+    spacing: 4px;
+    HorizontalLayout {
+        Text {
+            text: root.label;
+            font-size: 14px;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Switch { checked <=> root.checked; }
+    }
+    if root.hint != "": Text {
+        text: root.hint;
+        font-size: 13px;
+        color: Theme.text-2;
+        wrap: word-wrap;
+    }
+}
+
+// Name links, Steuerelement rechts daneben.
+component FieldRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+    Text {
+        text: root.label;
+        font-size: 14px;
+        color: Theme.text;
+        vertical-alignment: center;
+        width: 120px;
+    }
+    @children
 }
 
 component IconButton inherits Rectangle {
@@ -494,6 +598,27 @@ export component AppWindow inherits Window {
     in-out property <bool> check-updates: true;
     in-out property <int> theme-mode; // 0 wie Windows, 1 hell, 2 dunkel
     in property <string> app-version;
+    in-out property <bool> clip-kills;
+    in-out property <bool> clip-multikills;
+    in-out property <bool> clip-aces;
+    in-out property <bool> clip-objectives;
+    in-out property <bool> clip-victory;
+    in-out property <bool> clip-assists;
+    in-out property <bool> clip-deaths;
+    in-out property <int> pre-roll: 15;
+    in-out property <int> post-roll: 5;
+    in-out property <int> hotkey; // 0 aus, 1 Alt+F10, 2 Alt+F9, 3 Strg+Umschalt+S
+    in-out property <int> encoder; // 0 automatisch, 1 NVIDIA, 2 AMD, 3 Intel
+    in property <string> gpu-name;
+    in-out property <int> resolution; // 0 wie das Spiel, 1 1080p, 2 720p
+    in-out property <int> fps: 60;
+    in-out property <int> quality; // 0 hoch, 1 mittel, 2 klein
+    in-out property <bool> game-audio-only: true;
+    in-out property <bool> microphone;
+    in property <[string]> mic-devices;
+    in-out property <int> mic-index;
+    in-out property <string> clips-folder;
+    in-out property <bool> autostart;
 
     // Update: Version des gefundenen Updates (leer = keins), läuft gerade eine Installation
     in property <string> update-version;
@@ -521,7 +646,8 @@ export component AppWindow inherits Window {
     callback toggle-favorite(string);
     callback delete-game();
     callback open-settings();
-    callback apply-settings(bool, int, bool, int);
+    callback apply-settings(); // liest die Felder unten
+    callback choose-folder();
     callback install-update();
     callback screen-resized(); // Player-Fläche hat sich geändert: Bild in neuer Größe dekodieren
 
@@ -867,123 +993,247 @@ export component AppWindow inherits Window {
             background: Theme.scrim;
             TouchArea { clicked => { root.settings-open = false; } } // Klick daneben schließt
             Rectangle {
-                width: 420px;
-                height: dialog.preferred-height;
+                width: min(520px, parent.width - 48px);
+                height: min(720px, parent.height - 48px);
                 y: (parent.height - self.height) / 2 + (parent.shown ? 0px : 16px);
                 animate y { duration: Theme.enter; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 border-radius: 16px;
                 background: Theme.card;
                 border-width: 1px;
                 border-color: Theme.hairline;
+                clip: true;
                 TouchArea { } // Klicks im Dialog nicht nach außen durchreichen
-                dialog := VerticalLayout {
-                    padding: 24px;
-                    spacing: 16px;
-                    Text {
-                        text: "Einstellungen";
-                        font-size: 18px;
-                        font-weight: 500;
-                        color: Theme.text;
-                    }
-                    VerticalLayout {
-                        spacing: 8px;
+                VerticalLayout {
+                    HorizontalLayout {
+                        height: 64px;
+                        padding-left: 24px;
                         Text {
-                            text: "Darstellung";
-                            font-size: 14px;
+                            text: "Einstellungen";
+                            font-size: 18px;
                             font-weight: 500;
                             color: Theme.text;
+                            vertical-alignment: center;
                         }
-                        Rectangle {
-                            height: 36px;
-                            border-radius: 10px;
-                            background: Theme.raised;
-                            HorizontalLayout {
-                                padding: 4px;
-                                spacing: 4px;
-                                Segment { text: "Wie Windows"; selected: root.theme-mode == 0; clicked => { root.theme-mode = 0; } }
-                                Segment { text: "Hell"; selected: root.theme-mode == 1; clicked => { root.theme-mode = 1; } }
-                                Segment { text: "Dunkel"; selected: root.theme-mode == 2; clicked => { root.theme-mode = 2; } }
+                    }
+                    Rectangle { height: 1px; background: Theme.hairline; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 24px;
+                            spacing: 24px;
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "Darstellung"; }
+                                Choice {
+                                    options: ["Wie Windows", "Hell", "Dunkel"];
+                                    selected: root.theme-mode;
+                                    changed(i) => { root.theme-mode = i; }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "Clips bei"; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Chip { text: "Kills"; on <=> root.clip-kills; }
+                                    Chip { text: "Multikills"; on <=> root.clip-multikills; }
+                                    Chip { text: "Ace"; on <=> root.clip-aces; }
+                                    Chip { text: "Drache, Baron, Herold"; on <=> root.clip-objectives; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Chip { text: "Sieg"; on <=> root.clip-victory; }
+                                    Chip { text: "Assists"; on <=> root.clip-assists; }
+                                    Chip { text: "Tode"; on <=> root.clip-deaths; }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "Clip-Länge"; }
+                                FieldRow {
+                                    label: "Davor";
+                                    SpinBox { width: 120px; minimum: 5; maximum: 30; value <=> root.pre-roll; }
+                                    Text { text: "Sekunden"; font-size: 14px; color: Theme.text-2; vertical-alignment: center; }
+                                }
+                                FieldRow {
+                                    label: "Danach";
+                                    SpinBox { width: 120px; minimum: 2; maximum: 15; value <=> root.post-roll; }
+                                    Text { text: "Sekunden"; font-size: 14px; color: Theme.text-2; vertical-alignment: center; }
+                                }
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Clip-Taste"; font-size: 14px; color: Theme.text; }
+                                    Choice {
+                                        options: ["Aus", "Alt+F10", "Alt+F9", "Strg+Umschalt+S"];
+                                        selected: root.hotkey;
+                                        changed(i) => { root.hotkey = i; }
+                                    }
+                                    Text {
+                                        text: "Speichert im Spiel sofort einen Clip der letzten Sekunden, auch ohne Highlight.";
+                                        font-size: 13px;
+                                        color: Theme.text-2;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "Aufnahme, gilt ab dem nächsten Spiel"; }
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        Text { text: "Grafikkarte"; font-size: 14px; color: Theme.text; horizontal-stretch: 1; }
+                                        Text { text: "Erkannt: " + root.gpu-name; font-size: 12px; font-family: Theme.mono; color: Theme.muted; vertical-alignment: center; }
+                                    }
+                                    Choice {
+                                        options: ["Automatisch", "NVIDIA", "AMD", "Intel"];
+                                        selected: root.encoder;
+                                        changed(i) => { root.encoder = i; }
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Auflösung"; font-size: 14px; color: Theme.text; }
+                                    Choice {
+                                        options: ["Wie das Spiel", "1080p", "720p"];
+                                        selected: root.resolution;
+                                        changed(i) => { root.resolution = i; }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        spacing: 8px;
+                                        horizontal-stretch: 1;
+                                        Text { text: "Bilder pro Sekunde"; font-size: 14px; color: Theme.text; }
+                                        Choice {
+                                            options: ["30", "60"];
+                                            selected: root.fps == 30 ? 0 : 1;
+                                            changed(i) => { root.fps = i == 0 ? 30 : 60; }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 8px;
+                                        horizontal-stretch: 2;
+                                        Text { text: "Qualität"; font-size: 14px; color: Theme.text; }
+                                        Choice {
+                                            options: ["Hoch", "Mittel", "Klein"];
+                                            selected: root.quality;
+                                            changed(i) => { root.quality = i; }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "Ton"; }
+                                ToggleRow {
+                                    label: "Nur Spielsound";
+                                    hint: "Discord, Musik und Browser bleiben draußen.";
+                                    checked <=> root.game-audio-only;
+                                }
+                                ToggleRow {
+                                    label: "Mikrofon aufnehmen";
+                                    checked <=> root.microphone;
+                                }
+                                if root.microphone: ComboBox {
+                                    model: root.mic-devices;
+                                    current-index <=> root.mic-index;
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "Speicher"; }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 32px;
+                                        border-radius: 8px;
+                                        background: Theme.raised;
+                                        Text {
+                                            x: 12px;
+                                            width: parent.width - 24px;
+                                            text: root.clips-folder;
+                                            font-size: 12px;
+                                            font-family: Theme.mono;
+                                            color: Theme.text-2;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    TextButton { text: "Ändern"; clicked => { root.choose-folder(); } }
+                                }
+                                ToggleRow {
+                                    label: "Speicherlimit";
+                                    hint: "Wird das Limit überschritten, löscht Clipr die ältesten Clips endgültig. Favoriten und der neueste Clip bleiben immer.";
+                                    checked <=> root.limit-enabled;
+                                }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    SpinBox {
+                                        width: 140px;
+                                        minimum: 1;
+                                        maximum: 2000;
+                                        value <=> root.limit-gb;
+                                        enabled: root.limit-enabled;
+                                    }
+                                    Text {
+                                        text: "GB";
+                                        font-size: 14px;
+                                        color: root.limit-enabled ? Theme.text : Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.storage-used;
+                                        font-size: 12px;
+                                        font-family: Theme.mono;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: right;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "System"; }
+                                ToggleRow {
+                                    label: "Mit Windows starten";
+                                    hint: "Clipr wartet dann unten im Infobereich auf das nächste Spiel.";
+                                    checked <=> root.autostart;
+                                }
+                                ToggleRow {
+                                    label: "Nach Updates suchen";
+                                    hint: "Fragt beim Start und einmal am Tag bei GitHub nach einer neuen Version. Installiert wird nur, wenn du auf Update klickst.";
+                                    checked <=> root.check-updates;
+                                }
+                                Text {
+                                    text: "Version " + root.app-version;
+                                    font-size: 12px;
+                                    font-family: Theme.mono;
+                                    color: Theme.muted;
+                                }
                             }
                         }
                     }
                     Rectangle { height: 1px; background: Theme.hairline; }
-                    VerticalLayout {
-                        spacing: 8px;
-                        HorizontalLayout {
-                            Text {
-                                text: "Speicherlimit";
-                                font-size: 14px;
-                                font-weight: 500;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            Switch { checked <=> root.limit-enabled; }
-                        }
-                        Text {
-                            text: "Wird das Limit überschritten, löscht Clipr die ältesten Clips endgültig. Favoriten und der neueste Clip bleiben immer.";
-                            font-size: 13px;
-                            color: Theme.text-2;
-                            wrap: word-wrap;
-                        }
-                    }
                     HorizontalLayout {
-                        spacing: 12px;
-                        SpinBox {
-                            width: 140px;
-                            minimum: 1;
-                            maximum: 2000;
-                            value <=> root.limit-gb;
-                            enabled: root.limit-enabled;
-                        }
-                        Text {
-                            text: "GB";
-                            font-size: 14px;
-                            color: root.limit-enabled ? Theme.text : Theme.muted;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: root.storage-used;
-                            font-size: 12px;
-                            font-family: Theme.mono;
-                            color: Theme.muted;
-                            vertical-alignment: center;
-                            horizontal-alignment: right;
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    Rectangle { height: 1px; background: Theme.hairline; }
-                    VerticalLayout {
-                        spacing: 8px;
-                        HorizontalLayout {
-                            Text {
-                                text: "Nach Updates suchen";
-                                font-size: 14px;
-                                font-weight: 500;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            Switch { checked <=> root.check-updates; }
-                        }
-                        Text {
-                            text: "Fragt beim Start und einmal am Tag bei GitHub nach einer neuen Version. Installiert wird nur, wenn du auf Update klickst.";
-                            font-size: 13px;
-                            color: Theme.text-2;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: "Version " + root.app-version;
-                            font-size: 12px;
-                            font-family: Theme.mono;
-                            color: Theme.muted;
-                        }
-                    }
-                    HorizontalLayout {
+                        padding: 16px;
+                        padding-left: 24px;
+                        padding-right: 24px;
                         alignment: end;
                         spacing: 8px;
                         TextButton { text: "Abbrechen"; clicked => { root.settings-open = false; } }
-                        TextButton { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb, root.check-updates, root.theme-mode); } }
+                        TextButton { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(); } }
                     }
                 }
             }

@@ -29,7 +29,7 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mingw-w64 nasm pkg-config
+          sudo apt-get install -y --no-install-recommends mingw-w64 nasm pkg-config cmake ninja-build
           CROSS=x86_64-w64-mingw32- bash scripts/build-ffmpeg.sh dist/ffmpeg
       - uses: actions/upload-artifact@v4
         with:
@@ -70,8 +70,8 @@ jobs:
         run: |
           # Clipr can't record, save or play without these, so fail here instead of shipping a broken build
           $need = @{
-            "-filters" = "ddagrab", "scale", "fps"
-            "-encoders" = "hevc_nvenc", "aac", "rawvideo", "pcm_f32le"
+            "-filters" = "ddagrab", "scale_d3d11", "hwmap", "scale", "fps"
+            "-encoders" = "hevc_nvenc", "hevc_amf", "hevc_qsv", "aac", "rawvideo", "pcm_f32le"
             "-decoders" = "hevc", "aac", "wrapped_avframe" # wrapped_avframe: ddagrab-Bilder, sonst keine Aufnahme
             "-muxers" = "segment", "mpegts", "mp4", "f32le"
             "-demuxers" = "concat", "mov", "f32le"

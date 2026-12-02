@@ -1,6 +1,6 @@
 ﻿Datenschutz
 
-Clipr läuft vollständig auf deinem Computer. Es gibt kein Konto, keine Telemetrie und keine Uploads. Aufnahmen, Clips, Spielprotokolle, Favoriten und Einstellungen verlassen deinen Computer nie.
+Clipr läuft vollständig auf deinem Computer. Es gibt kein Konto, keine Telemetrie und keine Uploads. Aufnahmen, Clips, Spielprotokolle, Favoriten und Einstellungen verlassen deinen Computer nie. Das Mikrofon wird nur aufgenommen, wenn du es in den Einstellungen einschaltest.
 
 Clipr baut nur zwei Arten von Verbindungen auf:
 

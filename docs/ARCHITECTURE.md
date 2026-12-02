@@ -13,17 +13,17 @@ Clipr keeps its own code small by letting FFmpeg do the heavy media work. The Ru
 ## Recording pipeline
 
 ```
-Screen ── ddagrab (Desktop Duplication, stays on the GPU) ──► hevc_nvenc ──┐
-                                                                          ├─► FFmpeg segment muxer
-Game audio ── WASAPI loopback (Rust) ── raw PCM over stdin ───────────────┘   2 s .ts files, 60 s ring
+Screen ── ddagrab ──► scale_d3d11 (NV12, optional downscale) ──► hevc_nvenc / hevc_amf / hevc_qsv ──┐
+                     (everything stays on the GPU)                                                  ├─► segment muxer
+Game audio (+ mic) ── WASAPI (Rust), mixed ── raw PCM over stdin ───────────────────────────────────┘   2 s .ts, 90 s ring
                                                                                    │
 League Live Client API ── polled every second ──► highlight? ── wait 5 s ──► concat segments → MP4
 ```
 
-- **Video:** Clipr finds the League window, works out which monitor it's on and its client area, and passes that region to FFmpeg's `ddagrab`. Without a League window it falls back to the main monitor. `hevc_nvenc` encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that.
-- **Audio:** the default output device is captured through WASAPI loopback and streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync. Writing to FFmpeg runs on its own thread with a 200 ms capture buffer, because a blocked write would otherwise drop audio.
-- **Ring buffer:** FFmpeg writes 2-second MPEG-TS segments to `%TEMP%\clipr-buffer`, overwriting the oldest after 60 seconds.
-- **Clips:** when a highlight happens, Clipr waits 5 seconds, then picks every segment written since 15 seconds before the event and joins them with FFmpeg's concat demuxer into `Videos\Clipr\<date>_<highlight>.mp4`. Events close together (a kill followed by a double kill) are merged into one clip.
+- **Video:** Clipr finds the League window, works out which monitor it's on and its client area, and passes that region to FFmpeg's `ddagrab`. Without a League window it falls back to the main monitor. `scale_d3d11` converts it to NV12 on the GPU (and scales it down for 1080p or 720p), then the hardware encoder of the detected graphics card (`hevc_nvenc`, `hevc_amf`, or `hevc_qsv` after `hwmap`) encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that. The FFmpeg build patches `scale_d3d11` to allocate single textures instead of a texture array, which NVIDIA drivers reject for NV12 render targets.
+- **Audio:** with *Nur Spielsound* (the default) only the League process is captured, through WASAPI process loopback; otherwise, or if that fails, everything on the default output device. An optional microphone is captured on its own thread and added sample by sample. The result is streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync. Writing to FFmpeg runs on its own thread with a 200 ms capture buffer, because a blocked write would otherwise drop audio.
+- **Ring buffer:** FFmpeg writes 2-second MPEG-TS segments to `%TEMP%\clipr-buffer`, overwriting the oldest after 90 seconds.
+- **Clips:** when a highlight the settings ask for happens (or the clip key is pressed), Clipr waits the post-roll (5 s by default), then picks every segment written since the pre-roll (15 s by default) before the event and joins them with FFmpeg's concat demuxer into `Videos\Clipr\<date>_<highlight>.mp4`. Events close together (a kill followed by a double kill) are merged into one clip.
 - **Lifetime:** FFmpeg only runs while a League game is in progress. A Windows job object ensures it dies with Clipr, even after a crash.
 
 ## League event detection
@@ -64,7 +64,7 @@ One FFmpeg process decodes the clip, scaled to the exact size of the player area
 
 ## Known limits
 
-- NVIDIA only (NVENC). AMD (`hevc_amf`) and Intel (`hevc_qsv`) need an encoder switch.
+- The AMD and Intel paths are built and checked in CI but not yet tested on real hardware.
 - The game window's region is fixed when the game starts. Moving the window mid-game isn't followed, and windows placed on top of the game are recorded too.
-- System audio is recorded, including voice chat.
+- Microphone and game audio run on separate clocks; the microphone is kept within 200 ms instead of being resampled.
 - The interface is German only.
