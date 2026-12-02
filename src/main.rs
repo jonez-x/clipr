@@ -18,12 +18,14 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 slint::include_modules!();
 
 mod player;
+mod update;
 
 /// Kommandozeilen-Tool (ffmpeg, ffprobe) ohne aufpoppendes Konsolenfenster.
 fn tool(name: &str) -> Command {
@@ -677,10 +679,20 @@ fn save_favorites(clips: &Path, favorites: &HashSet<String>) {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 struct Settings {
     storage_limit_gb: f64, // 0 = kein Limit
+    check_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            storage_limit_gb: 0.0,
+            check_updates: true,
+        }
+    }
 }
 
 fn settings_path() -> PathBuf {
@@ -847,7 +859,9 @@ fn kill_children_on_exit() {
             return;
         };
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // BREAKAWAY_OK: der Update-Installer darf den Job verlassen, um Clipr zu beenden und zu ersetzen.
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let _ = SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,
@@ -1355,13 +1369,15 @@ impl App {
         });
         let used: u64 = clip_sizes(&self.clips).iter().map(|c| c.1).sum();
         w.set_storage_used(format!("Belegt: {}", gigabytes(used)).into());
+        w.set_check_updates(s.check_updates);
         w.set_settings_open(true);
     }
 
-    fn apply_settings(self: &Rc<Self>, enabled: bool, gb: i32) {
+    fn apply_settings(self: &Rc<Self>, enabled: bool, gb: i32, check_updates: bool) {
         let w = self.window();
         save_settings(&Settings {
             storage_limit_gb: if enabled { gb.max(1) as f64 } else { 0.0 },
+            check_updates,
         });
         self.stop(); // ein laufender Clip ließe sich nicht löschen
         let deleted = enforce_limit(&self.clips);
@@ -1472,6 +1488,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let _ = fs::create_dir_all(&clips);
 
     let window = AppWindow::new()?;
+    window.set_app_version(update::CURRENT.into());
     let tray = Tray::new()?;
     let app = Rc::new(App {
         window: window.as_weak(),
@@ -1585,6 +1602,46 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         })
     });
+    // Update-Prüfung: 15 s nach dem Start, danach täglich, nur wenn in den Einstellungen erlaubt.
+    let found: Arc<Mutex<Option<update::Release>>> = Arc::default();
+    let (weak, found_bg) = (window.as_weak(), found.clone());
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(15));
+        loop {
+            if load_settings().check_updates
+                && let Ok(Some(release)) = update::check()
+            {
+                let version = release.version.clone();
+                *found_bg.lock().unwrap() = Some(release);
+                let _ = weak.upgrade_in_event_loop(move |w| w.set_update_version(version.into()));
+            }
+            thread::sleep(Duration::from_secs(24 * 60 * 60));
+        }
+    });
+    let weak = window.as_weak();
+    window.on_install_update(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let Some(release) = found.lock().unwrap().clone() else {
+            return;
+        };
+        w.set_updating(true);
+        show_notice(&w, &format!("Lade Clipr {} …", release.version));
+        let weak = weak.clone();
+        thread::spawn(move || {
+            let result = update::install(&release).map_err(|e| e.to_string());
+            let _ = weak.upgrade_in_event_loop(move |w| match result {
+                // Der Installer ersetzt Clipr und startet es danach neu.
+                Ok(()) => {
+                    let _ = slint::quit_event_loop();
+                }
+                Err(e) => {
+                    w.set_updating(false);
+                    show_notice(&w, &format!("Update fehlgeschlagen: {e}"));
+                }
+            });
+        });
+    });
+
     let a = app.clone();
     window.on_reload(move || a.reload());
     let a = app.clone();
@@ -1594,7 +1651,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let a = app.clone();
     window.on_open_settings(move || a.open_settings());
     let a = app.clone();
-    window.on_apply_settings(move |enabled, gb| a.apply_settings(enabled, gb));
+    window.on_apply_settings(move |enabled, gb, updates| a.apply_settings(enabled, gb, updates));
     // Nach Maximieren oder Größerziehen: kurz warten, bis die Größe steht, dann an gleicher Stelle neu dekodieren.
     let weak_app = Rc::downgrade(&app);
     window.on_screen_resized(move || {

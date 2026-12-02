@@ -14,6 +14,7 @@ publish = false
 raw-window-handle = "0.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.3"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "image-default-formats", "accessibility", "system-tray", "raw-window-handle-06"] }
 ureq = { version = "3.5.2", default-features = false, features = ["json", "native-tls"] }
 wasapi = "0.27"

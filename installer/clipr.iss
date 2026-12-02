@@ -77,6 +77,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\clipr.exe"; Description: "{cm:LaunchProgram,Clipr}"; Flags: nowait postinstall skipifsilent
+; Update aus der App heraus (/SILENT /LAUNCH=1): Clipr danach wieder starten
+Filename: "{app}\clipr.exe"; Flags: nowait; Check: LaunchAfterUpdate
 
 [Code]
 // Ein laufendes Clipr hält clipr.exe und FFmpeg offen. Hart beenden: die Dateien müssen frei sein,
@@ -85,8 +87,13 @@ procedure StopClipr();
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM clipr.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM clipr.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
+end;
+
+function LaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:LAUNCH|0}') = '1');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

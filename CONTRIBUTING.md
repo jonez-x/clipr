@@ -62,6 +62,7 @@ cargo test -- --ignored
 
 - Write commit messages in the imperative ("Add AMD encoder"), with the why in the body when it isn't obvious.
 - Add user-facing changes to [CHANGELOG.md](CHANGELOG.md) under *Unreleased*.
+- Before a real release, run the *Release* workflow by hand in the Actions tab: it builds and signs everything and attaches the files to the run without publishing anything.
 - Releases are cut by pushing a tag like `v0.2.0`. The release workflow builds the app, bundles FFmpeg and publishes the installer and the portable zip.
 - To build the installer locally, install [Inno Setup](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`) and run `iscc /DAppVersion=0.1.0 /DFfmpegDir=<folder with ffmpeg.exe> /DFfmpegLicense=<FFmpeg license file> installer\clipr.iss`. The result is `dist\clipr-setup.exe`.
 - The bundled FFmpeg is a minimal build with only what Clipr uses. `scripts/build-ffmpeg.sh <output folder>` builds it: in Git Bash with MinGW on `PATH` (about 5 minutes), or on Linux with `CROSS=x86_64-w64-mingw32-`. When Clipr starts using a new FFmpeg filter, codec or format, add it to that script and to the component check in `.github/workflows/release.yml`.

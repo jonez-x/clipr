@@ -25,7 +25,8 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 - **Favorites and storage limit:** star the clips you want to keep, and let Clipr delete the oldest ones once a size limit is reached
 - **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V
 - **Anti-cheat friendly:** Clipr never injects into or reads from the game process. It captures the screen through the Windows Desktop Duplication API.
-- **Local only:** clips stay in `Videos\Clipr`. No telemetry, no uploads.
+- **Local only:** clips stay in `Videos\Clipr`. No telemetry, no uploads. The only request to the internet is an optional daily update check against GitHub.
+- **One-click updates:** when a new version is out, an *Update* button appears in the title bar
 
 ## Install
 
@@ -33,7 +34,7 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 2. Keep *Start with Windows* checked, so Clipr waits quietly in the tray and records every game.
 3. Play League. The tray icon's dot turns red while Clipr is recording.
 
-To update, run the newer installer over the old one. Uninstalling from *Settings → Apps* keeps your clips in `Videos\Clipr`. Prefer no installer? [`clipr-windows-x64.zip`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-windows-x64.zip) is the portable version.
+To update, click *Update* in the title bar when it appears, or run the newer installer over the old one. Uninstalling from *Settings → Apps* keeps your clips in `Videos\Clipr`. Prefer no installer? [`clipr-windows-x64.zip`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-windows-x64.zip) is the portable version.
 
 **Requirements:** Windows 10 (version 2004 or later) or Windows 11, and an NVIDIA GPU with NVENC. AMD and Intel support is on the [roadmap](#roadmap).
 
@@ -60,7 +61,6 @@ FFmpeg captures the League window with `ddagrab` and encodes on the GPU into 2-s
 
 ## Roadmap
 
-- [ ] Installer and in-app updates
 - [ ] AMD (AMF) and Intel (Quick Sync) encoders
 - [ ] Start with Windows
 - [ ] Microphone track
@@ -83,7 +83,7 @@ The binary is `target\release\clipr.exe`. The full development setup, including 
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
+Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as described in [SECURITY.md](SECURITY.md). How releases are built and signed is described in the [code signing policy](docs/CODE_SIGNING.md).
 
 ## License
 

@@ -48,6 +48,10 @@ Each match gets a JSON file in `Videos\Clipr\games\`, named after the time recor
 
 Favorites are a list of clip file names in `Videos\Clipr\favorites.json`. The storage limit lives in `%APPDATA%\Clipr\settings.json`. After every saved clip, at startup and when the limit changes, Clipr adds up the size of all clips and permanently deletes the oldest ones until everything fits. Favorites and the newest clip are never deleted. Deleting a game by hand moves its clips to the recycle bin instead.
 
+## Updates (`src/update.rs`)
+
+15 seconds after startup and then once a day, Clipr asks the GitHub API for the latest release and compares its tag with its own version. Pre-releases are ignored. If a newer release has `clipr-setup.exe` and `clipr-setup.exe.sha256`, the title bar shows an *Update* button. Clicking it downloads both, refuses the installer unless the hash matches, and starts it with `/SILENT /LAUNCH=1`: the installer stops Clipr, replaces it, keeps the chosen options and starts it again. The installer runs outside Clipr's job object (or, if that's not allowed, is started through Explorer), so it survives Clipr exiting.
+
 ## User interface
 
 - **Slint** with the software renderer: no GPU context, low memory use, and it only redraws when something changes.

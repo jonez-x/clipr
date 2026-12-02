@@ -267,6 +267,12 @@ export component AppWindow inherits Window {
     in-out property <bool> limit-enabled;
     in-out property <int> limit-gb: 50;
     in property <string> storage-used;
+    in-out property <bool> check-updates: true;
+    in property <string> app-version;
+
+    // Update: Version des gefundenen Updates (leer = keins), läuft gerade eine Installation
+    in property <string> update-version;
+    in property <bool> updating;
 
     // Player
     in property <image> frame;
@@ -290,7 +296,8 @@ export component AppWindow inherits Window {
     callback toggle-favorite(string);
     callback delete-game();
     callback open-settings();
-    callback apply-settings(bool, int);
+    callback apply-settings(bool, int, bool);
+    callback install-update();
     callback screen-resized(); // Player-Fläche hat sich geändert: Bild in neuer Größe dekodieren
 
     // Fenster ohne Windows-Rahmen
@@ -390,6 +397,34 @@ export component AppWindow inherits Window {
                     alignment: center;
                     HorizontalLayout {
                         spacing: 4px;
+                        if root.update-version != "": VerticalLayout {
+                            alignment: center;
+                            update := Rectangle {
+                                height: 28px;
+                                width: update-label.preferred-width + 24px;
+                                border-radius: 8px;
+                                background: root.updating ? Theme.raised : update-touch.has-hover ? Theme.text : #d4d4d8;
+                                animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                accessible-role: button;
+                                accessible-label: update-label.text;
+                                accessible-action-default => { if !root.updating { root.install-update(); } }
+                                update-label := Text {
+                                    text: root.updating ? "Wird aktualisiert …" : "Update auf " + root.update-version;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: root.updating ? Theme.text-2 : Theme.page;
+                                }
+                                update-touch := TouchArea {
+                                    enabled: !root.updating;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.install-update(); }
+                                }
+                                if !root.updating: Tooltip {
+                                    text: @markdown("\{root.recording ? "Beendet die laufende Aufnahme. " : ""}Lädt den Installer, prüft ihn und startet Clipr neu");
+                                }
+                            }
+                        }
+                        Rectangle { width: 4px; }
                         IconButton { icon: @image-url("icons/folder-open.svg"); label: "Clip-Ordner öffnen"; clicked => { root.open-folder(); } }
                         IconButton { icon: @image-url("icons/settings.svg"); label: "Einstellungen"; clicked => { root.open-settings(); } }
                         Rectangle { width: 12px; }
@@ -650,11 +685,38 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                         }
                     }
+                    Rectangle { height: 1px; background: Theme.hairline; }
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            Text {
+                                text: "Nach Updates suchen";
+                                font-size: 14px;
+                                font-weight: 500;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Switch { checked <=> root.check-updates; }
+                        }
+                        Text {
+                            text: "Fragt beim Start und einmal am Tag bei GitHub nach einer neuen Version. Installiert wird nur, wenn du auf Update klickst.";
+                            font-size: 13px;
+                            color: Theme.text-2;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Version " + root.app-version;
+                            font-size: 12px;
+                            font-family: Theme.mono;
+                            color: Theme.muted;
+                        }
+                    }
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
                         Button { text: "Abbrechen"; clicked => { root.settings-open = false; } }
-                        Button { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb); } }
+                        Button { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb, root.check-updates); } }
                     }
                 }
             }

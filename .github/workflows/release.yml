@@ -2,10 +2,14 @@ name: Release
 
 # Push a tag like v0.2.0 to publish a release. Asset names stay the same across versions, so
 # https://github.com/jonez-x/clipr/releases/latest/download/clipr-setup.exe always points to the newest installer
-# (and .../clipr-windows-x64.zip to the portable build).
+# (and .../clipr-windows-x64.zip to the portable build). Clipr's in-app update check reads the same release.
+#
+# Run it by hand ("Run workflow" in the Actions tab) for a dry run: it builds and signs everything
+# and attaches the result to the run, without publishing a release.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -38,15 +42,21 @@ jobs:
     defaults:
       run:
         shell: pwsh
+    env:
+      # Code signing through SignPath (docs/CODE_SIGNING.md). Without the token the steps are skipped
+      # and the build stays unsigned.
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check that the tag matches Cargo.toml
+      - name: Version
         run: |
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} doesn't match Cargo.toml version $version" }
+          if ("${{ github.ref_type }}" -eq "tag" -and "v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} doesn't match Cargo.toml version $version"
+          }
           "VERSION=$version" >> $env:GITHUB_ENV
 
       - run: cargo build --release --locked
@@ -56,7 +66,7 @@ jobs:
           name: ffmpeg
           path: ffmpeg
 
-      - name: Bundle with FFmpeg
+      - name: Check FFmpeg
         run: |
           # Clipr can't record, save or play without these, so fail here instead of shipping a broken build
           $need = @{
@@ -73,6 +83,27 @@ jobs:
             }
           }
 
+      - name: Upload clipr.exe for signing
+        id: unsigned-exe
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: target/release/clipr.exe
+      - name: Sign clipr.exe
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: clipr
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/release
+
+      - name: Build zip and installer
+        run: |
           $dir = New-Item -ItemType Directory dist/clipr
           Copy-Item target/release/clipr.exe, ffmpeg/*, LICENSE, README.md $dir
           Compress-Archive "$dir/*" dist/clipr-windows-x64.zip
@@ -82,11 +113,45 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" "/DFfmpegDir=$PWD\ffmpeg" "/DFfmpegLicense=$PWD\ffmpeg\FFMPEG-LICENSE.txt" installer/clipr.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
 
+      - name: Upload installer for signing
+        id: unsigned-setup
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-setup
+          path: dist/clipr-setup.exe
+      - name: Sign installer
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: clipr
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist
+
+      - name: Checksums
+        run: |
+          # Clipr's in-app update refuses an installer whose hash doesn't match this file
           foreach ($f in "clipr-windows-x64.zip", "clipr-setup.exe") {
             (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower() + "  $f" | Out-File "dist/$f.sha256" -Encoding ascii
           }
+          Get-ChildItem dist -File | ForEach-Object { "{0,-32} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - name: Attach to the dry run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipr-${{ env.VERSION }}-dry-run
+          path: |
+            dist/clipr-setup.exe
+            dist/clipr-windows-x64.zip
+            dist/*.sha256
 
       - name: Publish
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
