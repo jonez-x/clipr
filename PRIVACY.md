@@ -5,7 +5,7 @@ Clipr runs entirely on your computer. It has no account, no telemetry, no analyt
 ## What stays on your computer
 
 - **Recordings:** the rolling buffer in `%TEMP%\clipr-buffer` and your clips in `Videos\Clipr`
-- **Game logs:** champion, result, game length and highlight times, in `Videos\Clipr\games`
+- **Game logs:** champion, result, game length and highlight times, in a `game.json` inside each game's folder in `Videos\Clipr`
 - **Favorites and settings:** `Videos\Clipr\favorites.json` and `%APPDATA%\Clipr\settings.json`
 
 - **Microphone:** only if you turn on *Mikrofon aufnehmen* in the settings, and only while a League game is being recorded. It ends up in your clips and nowhere else.

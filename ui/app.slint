@@ -626,6 +626,10 @@ export component AppWindow inherits Window {
 
     // Player
     in property <image> frame;
+    in-out property <float> volume: 1; // Wiedergabe, 0…1
+    in-out property <bool> sidebar-open: true;
+    callback volume-changed(float);
+    callback save-view(); // Lautstärke und Seitenleiste merken
     in property <bool> playing;
     in-out property <float> position;
     in property <float> duration;
@@ -649,6 +653,8 @@ export component AppWindow inherits Window {
     callback apply-settings(); // liest die Felder unten
     callback choose-folder();
     callback install-update();
+    callback check-update-now();
+    in property <string> update-status;
     callback screen-resized(); // Player-Fläche hat sich geändert: Bild in neuer Größe dekodieren
 
     // Fenster ohne Windows-Rahmen
@@ -696,9 +702,18 @@ export component AppWindow inherits Window {
             // Titelleiste
             HorizontalLayout {
                 height: 48px;
-                padding-left: 24px;
+                padding-left: root.games.length > 0 ? 8px : 24px;
                 padding-right: 8px;
                 spacing: 8px;
+
+                if root.games.length > 0: VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: @image-url("icons/panel-left.svg");
+                        label: root.sidebar-open ? "Spieleliste ausblenden" : "Spieleliste einblenden";
+                        clicked => { root.sidebar-open = !root.sidebar-open; root.save-view(); }
+                    }
+                }
 
                 Rectangle {
                     horizontal-stretch: 1;
@@ -802,11 +817,15 @@ export component AppWindow inherits Window {
             }
 
             if root.games.length > 0: HorizontalLayout {
-                // Spiele
+                // Spiele, einklappbar für einen größeren Player
                 Rectangle {
-                    width: 264px;
+                    width: root.sidebar-open ? 264px : 0px;
+                    animate width { duration: Theme.enter; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    clip: true;
                     background: Theme.deep;
                     VerticalLayout {
+                        x: 0;
+                        width: 264px;
                         padding: 12px;
                         ListView {
                             for game[i] in root.games: VerticalLayout {
@@ -832,7 +851,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                Rectangle { width: 1px; background: Theme.hairline; }
+                Rectangle { width: root.sidebar-open ? 1px : 0px; background: Theme.hairline; }
 
                 // Spiel: Player und Spielverlauf, blendet beim Spielwechsel ein
                 Rectangle {
@@ -942,6 +961,23 @@ export component AppWindow inherits Window {
                                 color: Theme.text-2;
                                 vertical-alignment: center;
                                 horizontal-alignment: center;
+                            }
+                            IconButton {
+                                icon: root.volume > 0 ? @image-url("icons/volume-2.svg") : @image-url("icons/volume-x.svg");
+                                label: root.volume > 0 ? "Stumm" : "Ton an";
+                                clicked => {
+                                    root.volume = root.volume > 0 ? 0 : 1;
+                                    root.volume-changed(root.volume);
+                                    root.save-view();
+                                }
+                            }
+                            Slider {
+                                width: 88px;
+                                minimum: 0;
+                                maximum: 1;
+                                value <=> root.volume;
+                                changed(v) => { root.volume-changed(v); }
+                                released(v) => { root.save-view(); keys.focus(); }
                             }
                             Rectangle { width: 8px; }
                             IconButton {
@@ -1216,11 +1252,24 @@ export component AppWindow inherits Window {
                                     hint: "Fragt beim Start und einmal am Tag bei GitHub nach einer neuen Version. Installiert wird nur, wenn du auf Update klickst.";
                                     checked <=> root.check-updates;
                                 }
-                                Text {
-                                    text: "Version " + root.app-version;
-                                    font-size: 12px;
-                                    font-family: Theme.mono;
-                                    color: Theme.muted;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "Version " + root.app-version;
+                                        font-size: 12px;
+                                        font-family: Theme.mono;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.update-status;
+                                        font-size: 13px;
+                                        color: Theme.text-2;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: right;
+                                        horizontal-stretch: 1;
+                                    }
+                                    TextButton { text: "Jetzt suchen"; clicked => { root.check-update-now(); } }
                                 }
                             }
                         }

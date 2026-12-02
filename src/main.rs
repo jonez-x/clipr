@@ -572,28 +572,71 @@ fn concat_line(path: &Path) -> String {
 // --- Spielprotokoll: ein JSON pro Match, Grundlage für die Timeline ---
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
 struct GameLog {
     id: String, // Startzeit, z. B. 2026-11-27_21-03-10
     champion: String,
     result: String,
     length: f64, // Spielzeit in Sekunden
     events: Vec<LoggedEvent>,
+    folder: String, // Unterordner im Clip-Ordner, z. B. 2026-11-27_21-03-10_Ahri
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct LoggedEvent {
     game_time: f64,
     label: String,
-    clip: String, // Dateiname im Clip-Ordner
+    clip: String, // Pfad relativ zum Clip-Ordner, z. B. 2026-11-27_21-03-10_Ahri/2026-11-27_21-10-00_Kill.mp4
     offset: f64,  // Sekunden ab Clip-Beginn
 }
 
+/// Ein Ordner pro Spiel, benannt nach Start und Champion: so findet man Clips auch im Explorer.
+fn game_folder(log: &GameLog) -> String {
+    let champion = if log.champion.is_empty() {
+        "Spiel"
+    } else {
+        &log.champion
+    };
+    format!("{}_{champion}", log.id)
+}
+
+const GAME_LOG: &str = "game.json";
+
+/// Das Protokoll liegt im Ordner des Spiels, neben seinen Clips.
 fn write_log(clips: &Path, log: &GameLog) {
-    let dir = clips.join("games");
+    if log.folder.is_empty() {
+        return; // noch kein Clip, also auch kein Ordner
+    }
+    let dir = clips.join(&log.folder);
     let _ = fs::create_dir_all(&dir);
     if let Ok(json) = serde_json::to_vec_pretty(log) {
-        let _ = write_atomic(&dir.join(format!("{}.json", log.id)), &json);
+        let _ = write_atomic(&dir.join(GAME_LOG), &json);
     }
+}
+
+/// Alle Clips im Clip-Ordner und eine Ebene darunter (Spielordner), als relative Pfade mit `/`.
+fn all_clips(clips: &Path) -> Vec<(String, PathBuf)> {
+    let mp4s = |dir: &Path, prefix: &str| -> Vec<(String, PathBuf)> {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let path = e.ok()?.path();
+                let name = path.file_name()?.to_str()?.to_string();
+                name.ends_with(".mp4")
+                    .then(|| (format!("{prefix}{name}"), path))
+            })
+            .collect()
+    };
+    let mut list = mp4s(clips, "");
+    for dir in fs::read_dir(clips).into_iter().flatten().flatten() {
+        if dir.path().is_dir()
+            && let Some(name) = dir.file_name().to_str()
+        {
+            list.extend(mp4s(&dir.path(), &format!("{name}/")));
+        }
+    }
+    list
 }
 
 fn my_champion(game: &Game) -> String {
@@ -613,10 +656,10 @@ fn clock(secs: f64) -> String {
 
 /// Alle Spiele, neueste zuerst. Clips ohne Spielprotokoll (z. B. aus älteren Versionen) landen in „Einzelne Clips“.
 fn load_games(clips: &Path, favorites: &HashSet<String>) -> Vec<GameLog> {
-    let mut games: Vec<GameLog> = fs::read_dir(clips.join("games"))
+    let mut games: Vec<GameLog> = fs::read_dir(clips)
         .into_iter()
         .flatten()
-        .filter_map(|e| serde_json::from_slice(&fs::read(e.ok()?.path()).ok()?).ok())
+        .filter_map(|e| serde_json::from_slice(&fs::read(e.ok()?.path().join(GAME_LOG)).ok()?).ok())
         .collect();
     for g in &mut games {
         g.events.retain(|e| clips.join(&e.clip).exists()); // im Explorer gelöschte Clips ausblenden
@@ -629,11 +672,10 @@ fn load_games(clips: &Path, favorites: &HashSet<String>) -> Vec<GameLog> {
         .iter()
         .flat_map(|g| g.events.iter().map(|e| e.clip.as_str()))
         .collect();
-    let mut loose: Vec<String> = fs::read_dir(clips)
+    let mut loose: Vec<String> = all_clips(clips)
         .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".mp4") && !known.contains(n.as_str()))
+        .map(|(rel, _)| rel)
+        .filter(|rel| !known.contains(rel.as_str()))
         .collect();
     loose.sort_by(|a, b| b.cmp(a));
     if !loose.is_empty() {
@@ -641,7 +683,13 @@ fn load_games(clips: &Path, favorites: &HashSet<String>) -> Vec<GameLog> {
             .into_iter()
             .map(|clip| LoggedEvent {
                 game_time: 0.0,
-                label: describe(clip.trim_end_matches(".mp4")).0,
+                label: describe(
+                    &Path::new(&clip)
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                )
+                .0,
                 clip,
                 offset: 0.0,
             })
@@ -874,6 +922,9 @@ struct Settings {
     hotkey: i32,
     // Ablage der Clips, leer = Videos\Clipr
     clips_dir: String,
+    // Player
+    volume: f32,
+    sidebar: bool,
 }
 
 impl Default for Settings {
@@ -900,6 +951,8 @@ impl Default for Settings {
             mic_device: String::new(),
             hotkey: 1,
             clips_dir: String::new(),
+            volume: 1.0,
+            sidebar: true,
         }
     }
 }
@@ -946,7 +999,7 @@ impl Vendor {
 
     /// Hardware-Encoder und Qualitätsparameter (Qualität 0 hoch, 1 mittel, 2 niedrig).
     fn encoder_args(self, quality: i32, gop: u32) -> Vec<String> {
-        let q = [23, 27, 31][quality.clamp(0, 2) as usize].to_string();
+        let q = [19, 23, 28][quality.clamp(0, 2) as usize].to_string();
         let gop = gop.to_string();
         let args: Vec<&str> = match self {
             Vendor::Nvidia => vec![
@@ -1176,18 +1229,11 @@ fn save_settings(s: &Settings) {
 
 /// Clips mit Größe (inkl. Vorschaubild), sortiert nach Name = nach Aufnahmezeit.
 fn clip_sizes(clips: &Path) -> Vec<(String, u64)> {
-    let mut list: Vec<(String, u64)> = fs::read_dir(clips)
+    let mut list: Vec<(String, u64)> = all_clips(clips)
         .into_iter()
-        .flatten()
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let name = e
-                .file_name()
-                .into_string()
-                .ok()
-                .filter(|n| n.ends_with(".mp4"))?;
-            let thumb = fs::metadata(e.path().with_extension("jpg")).map_or(0, |m| m.len());
-            Some((name, e.metadata().ok()?.len() + thumb))
+        .filter_map(|(name, path)| {
+            let thumb = fs::metadata(path.with_extension("jpg")).map_or(0, |m| m.len());
+            Some((name, fs::metadata(&path).ok()?.len() + thumb))
         })
         .collect();
     list.sort();
@@ -1407,37 +1453,47 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
     let mut log: Option<GameLog> = None;
     let mut misses = 0u32; // Fehlversuche in Folge
     let mut clock: Option<(f64, SystemTime)> = None; // letzte Spielzeit und wann sie galt
-    let save = |log: &mut Option<GameLog>, p: Pending| match save_clip(
-        &buffer,
-        &clips_dir(),
-        p.start,
-        &p.label,
-    ) {
-        Ok((path, clip_start)) => {
-            if let Some(log) = log.as_mut() {
-                let clip = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                for (at, game_time, label) in p.events {
-                    let offset = at
-                        .duration_since(clip_start)
-                        .unwrap_or_default()
-                        .as_secs_f64();
-                    log.events.push(LoggedEvent {
-                        game_time,
-                        label,
-                        clip: clip.clone(),
-                        offset,
-                    });
-                }
-                write_log(&clips_dir(), log);
+    let save = |log: &mut Option<GameLog>, p: Pending| {
+        let folder = log.as_mut().map_or(String::new(), |l| {
+            if l.folder.is_empty() {
+                l.folder = game_folder(l);
             }
-            enforce_limit(&clips_dir()); // neuer Clip kann das Speicherlimit überschreiten
-            notify(Update::Saved(p.label));
+            l.folder.clone()
+        });
+        let dir = clips_dir().join(&folder);
+        let _ = fs::create_dir_all(&dir);
+        match save_clip(&buffer, &dir, p.start, &p.label) {
+            Ok((path, clip_start)) => {
+                if let Some(log) = log.as_mut() {
+                    let file = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let clip = if folder.is_empty() {
+                        file
+                    } else {
+                        format!("{folder}/{file}")
+                    };
+                    for (at, game_time, label) in p.events {
+                        let offset = at
+                            .duration_since(clip_start)
+                            .unwrap_or_default()
+                            .as_secs_f64();
+                        log.events.push(LoggedEvent {
+                            game_time,
+                            label,
+                            clip: clip.clone(),
+                            offset,
+                        });
+                    }
+                    write_log(&clips_dir(), log);
+                }
+                enforce_limit(&clips_dir()); // neuer Clip kann das Speicherlimit überschreiten
+                notify(Update::Saved(p.label));
+            }
+            Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
         }
-        Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
     };
 
     loop {
@@ -1777,7 +1833,7 @@ impl App {
         } else {
             player::view_size(info, 1280, 720)
         };
-        match player::start(path, size, from, !play, on_frame, on_end) {
+        match player::start(path, size, info.fps, from, !play, on_frame, on_end) {
             Ok(p) => {
                 state.playback = Some(p);
                 w.set_playing(play);
@@ -1816,6 +1872,10 @@ impl App {
             return;
         };
         let mut favorites = load_favorites(&clips_dir());
+        // Favoriten merken sich den Pfad relativ zum Clip-Ordner, wie das Spielprotokoll
+        let name = Path::new(path)
+            .strip_prefix(clips_dir())
+            .map_or(name, |rel| rel.to_string_lossy().replace('\\', "/"));
         let added = favorites.insert(name.clone());
         if !added {
             favorites.remove(&name);
@@ -1856,7 +1916,9 @@ impl App {
             .collect();
         let ok = files.is_empty() || recycle(&files);
         if ok && kept == 0 {
-            let _ = fs::remove_file(clips_dir().join("games").join(format!("{}.json", game.id)));
+            let dir = clips_dir().join(&game.folder);
+            let _ = fs::remove_file(dir.join(GAME_LOG));
+            let _ = fs::remove_dir(dir); // nur wenn leer
         }
         w.set_selected_event(-1);
         self.reload();
@@ -1874,6 +1936,7 @@ impl App {
         let w = self.window();
         let s = load_settings();
         w.set_theme_mode(s.theme);
+        w.set_update_status("".into());
         // Highlights
         w.set_clip_kills(s.clip_kills);
         w.set_clip_multikills(s.clip_multikills);
@@ -1967,6 +2030,7 @@ impl App {
             } else {
                 folder
             },
+            ..load_settings() // Player-Zustand (Lautstärke, Seitenleiste) bleibt
         };
         save_settings(&settings);
         set_autostart(w.get_autostart());
@@ -2101,7 +2165,22 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let window = AppWindow::new()?;
     window.set_app_version(update::CURRENT.into());
-    window.set_dark(use_dark(&load_settings()));
+    let settings = load_settings();
+    window.set_dark(use_dark(&settings));
+    window.set_volume(settings.volume);
+    window.set_sidebar_open(settings.sidebar);
+    player::set_volume(settings.volume);
+    window.on_volume_changed(player::set_volume);
+    let weak = window.as_weak();
+    window.on_save_view(move || {
+        if let Some(w) = weak.upgrade() {
+            save_settings(&Settings {
+                volume: w.get_volume(),
+                sidebar: w.get_sidebar_open(),
+                ..load_settings()
+            });
+        }
+    });
     let tray = Tray::new()?;
     let app = Rc::new(App {
         window: window.as_weak(),
@@ -2237,6 +2316,35 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             thread::sleep(Duration::from_secs(24 * 60 * 60));
         }
+    });
+    // „Jetzt suchen“ in den Einstellungen: dieselbe Prüfung, Ergebnis direkt im Dialog.
+    let (weak, found_now) = (window.as_weak(), found.clone());
+    window.on_check_update_now(move || {
+        let Some(w) = weak.upgrade() else { return };
+        w.set_update_status("Suche …".into());
+        let (weak, found) = (weak.clone(), found_now.clone());
+        thread::spawn(move || {
+            let result = update::check();
+            let status = match &result {
+                Ok(Some(r)) => format!("Clipr {} ist da, oben auf Update klicken", r.version),
+                Ok(None) => "Clipr ist aktuell".to_string(),
+                Err(_) => "GitHub nicht erreichbar".to_string(),
+            };
+            let version = match result {
+                Ok(Some(release)) => {
+                    let v = release.version.clone();
+                    *found.lock().unwrap() = Some(release);
+                    v
+                }
+                _ => String::new(),
+            };
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                w.set_update_status(status.into());
+                if !version.is_empty() {
+                    w.set_update_version(version.into());
+                }
+            });
+        });
     });
     let weak = window.as_weak();
     window.on_install_update(move || {
@@ -2755,10 +2863,11 @@ mod tests {
     fn loads_games_and_loose_clips() {
         let dir = std::env::temp_dir().join("clipr-library-test");
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let folder = "2026-11-27_21-03-10_Ahri";
+        fs::create_dir_all(dir.join(folder)).unwrap();
         for name in [
-            "2026-11-27_21-10-00_Kill.mp4",
-            "2026-11-27_21-20-00_Ace.mp4",
+            "2026-11-27_21-03-10_Ahri/2026-11-27_21-10-00_Kill.mp4",
+            "2026-11-27_21-03-10_Ahri/2026-11-27_21-20-00_Ace.mp4",
             "2026-01-01_10-00-00_Alt.mp4",
         ] {
             fs::write(dir.join(name), b"").unwrap();
@@ -2769,19 +2878,31 @@ mod tests {
             clip: c.into(),
             offset: 15.0,
         };
-        let log = GameLog {
+        let mut log = GameLog {
             id: "2026-11-27_21-03-10".into(),
             champion: "Ahri".into(),
             result: "Sieg".into(),
             length: 1900.0,
             // unsortiert und mit einem Clip, der inzwischen gelöscht wurde
             events: vec![
-                ev(900.0, "Ace", "2026-11-27_21-20-00_Ace.mp4"),
-                ev(300.0, "Kill", "2026-11-27_21-10-00_Kill.mp4"),
-                ev(400.0, "Weg", "weg.mp4"),
+                ev(
+                    900.0,
+                    "Ace",
+                    "2026-11-27_21-03-10_Ahri/2026-11-27_21-20-00_Ace.mp4",
+                ),
+                ev(
+                    300.0,
+                    "Kill",
+                    "2026-11-27_21-03-10_Ahri/2026-11-27_21-10-00_Kill.mp4",
+                ),
+                ev(400.0, "Weg", "2026-11-27_21-03-10_Ahri/weg.mp4"),
             ],
+            ..Default::default()
         };
+        log.folder = game_folder(&log);
+        assert_eq!(log.folder, folder);
         write_log(&dir, &log);
+        assert!(dir.join(folder).join(GAME_LOG).exists());
 
         let games = load_games(&dir, &HashSet::new());
         assert_eq!(games.len(), 2);

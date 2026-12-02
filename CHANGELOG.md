@@ -4,6 +4,24 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+### Added
+
+- Volume control and mute in the player, remembered between starts
+- The game list can be collapsed for a bigger player
+- *Jetzt suchen* in the settings checks for updates right away
+
+### Changed
+
+- Clips are stored in one folder per game (`<start>_<champion>`), with the game log next to them. Clips from 0.1.0 show up under *Einzelne Clips*
+- The player shows clips at their own frame rate (up to 60 fps) instead of 30
+- Higher recording quality: *Hoch* now records at about twice the bitrate
+
+### Fixed
+
+- After moving or resizing the window, buttons stopped reacting until the next click
+
 ## [0.1.0] - 2026-12-02
 
 First public version.
@@ -44,5 +62,6 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jonez-x/clipr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jonez-x/clipr/releases/tag/v0.1.0

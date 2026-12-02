@@ -5,17 +5,34 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const FPS: f64 = 30.0;
+/// Lautstärke der Wiedergabe, 0…1, als f32-Bits (gilt sofort, auch während ein Clip läuft).
+static VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+
+pub fn set_volume(v: f32) {
+    VOLUME.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
 
 pub struct ClipInfo {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
+    pub fps: f64,
+}
+
+/// `60/1` oder `30000/1001` → Bilder pro Sekunde, für die Anzeige auf 24…60 begrenzt.
+fn parse_rate(rate: &str) -> f64 {
+    let (n, d) = rate.split_once('/').unwrap_or((rate, "1"));
+    let fps = n.parse::<f64>().unwrap_or(30.0) / d.parse::<f64>().unwrap_or(1.0).max(1.0);
+    if fps.is_finite() && fps > 0.0 {
+        fps.clamp(24.0, 60.0)
+    } else {
+        30.0
+    }
 }
 
 pub fn probe(path: &Path) -> Option<ClipInfo> {
@@ -26,7 +43,7 @@ pub fn probe(path: &Path) -> Option<ClipInfo> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height:format=duration",
+            "stream=width,height,avg_frame_rate:format=duration",
             "-of",
             "json",
         ])
@@ -38,6 +55,7 @@ pub fn probe(path: &Path) -> Option<ClipInfo> {
         width: v["streams"][0]["width"].as_u64()? as u32,
         height: v["streams"][0]["height"].as_u64()? as u32,
         duration: v["format"]["duration"].as_str()?.parse().ok()?,
+        fps: parse_rate(v["streams"][0]["avg_frame_rate"].as_str().unwrap_or("30/1")),
     })
 }
 
@@ -75,6 +93,7 @@ impl Drop for Playback {
 pub fn start(
     path: &Path,
     size: (u32, u32),
+    fps: f64,
     from: f64,
     still: bool,
     on_frame: impl Fn(Image, f64) + Send + Clone + 'static,
@@ -97,7 +116,7 @@ pub fn start(
     ];
     let path_str = path.to_string_lossy();
     video_args.push(&path_str);
-    let filter = format!("scale={w}:{h}:flags=lanczos,fps={FPS}");
+    let filter = format!("scale={w}:{h}:flags=lanczos,fps={fps}");
     video_args.extend(["-an", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba"]);
     if still {
         video_args.extend(["-frames:v", "1"]);
@@ -128,15 +147,25 @@ pub fn start(
     }
 
     let stop2 = stop.clone();
-    thread::spawn(move || show_frames(frames, w, h, from, still, &stop2, &clock, on_frame, on_end));
+    thread::spawn(move || {
+        show_frames(
+            frames,
+            (w, h, fps),
+            from,
+            still,
+            &stop2,
+            &clock,
+            on_frame,
+            on_end,
+        )
+    });
     Ok(Playback { stop, children })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn show_frames(
     mut src: ChildStdout,
-    w: u32,
-    h: u32,
+    (w, h, fps): (u32, u32, f64),
     from: f64,
     still: bool,
     stop: &Arc<AtomicBool>,
@@ -163,7 +192,7 @@ fn show_frames(
                     thread::sleep(Duration::from_millis(5));
                 }
             });
-            let due = t0 + Duration::from_secs_f64(n as f64 / FPS);
+            let due = t0 + Duration::from_secs_f64(n as f64 / fps);
             let now = Instant::now();
             if now < due {
                 thread::sleep(due - now);
@@ -173,7 +202,7 @@ fn show_frames(
             }
         }
         let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&buf, w, h);
-        let pos = from + n as f64 / FPS;
+        let pos = from + n as f64 / fps;
         let (cb, stop) = (on_frame.clone(), stop.clone());
         let _ = slint::invoke_from_event_loop(move || {
             if !stop.load(Ordering::Relaxed) {
@@ -213,6 +242,12 @@ fn play_audio(
         if src.read_exact(&mut buf).is_err() {
             break;
         }
+        let volume = f32::from_bits(VOLUME.load(Ordering::Relaxed));
+        if volume < 1.0 {
+            for sample in buf.as_chunks_mut::<4>().0 {
+                *sample = (f32::from_le_bytes(*sample) * volume).to_le_bytes();
+            }
+        }
         render.write_to_device(&buf, None)?;
         if !started {
             client.start_stream()?;
@@ -223,4 +258,15 @@ fn play_audio(
     }
     let _ = client.stop_stream();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_frame_rates() {
+        assert_eq!(super::parse_rate("60/1"), 60.0);
+        assert!((super::parse_rate("30000/1001") - 29.97).abs() < 0.01);
+        assert_eq!(super::parse_rate("0/0"), 30.0);
+        assert_eq!(super::parse_rate("144/1"), 60.0);
+    }
 }

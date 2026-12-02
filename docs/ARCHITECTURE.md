@@ -23,7 +23,7 @@ League Live Client API ── polled every second ──► highlight? ── wa
 - **Video:** Clipr finds the League window, works out which monitor it's on and its client area, and passes that region to FFmpeg's `ddagrab`. Without a League window it falls back to the main monitor. `scale_d3d11` converts it to NV12 on the GPU (and scales it down for 1080p or 720p), then the hardware encoder of the detected graphics card (`hevc_nvenc`, `hevc_amf`, or `hevc_qsv` after `hwmap`) encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that. The FFmpeg build patches `scale_d3d11` to allocate single textures instead of a texture array, which NVIDIA drivers reject for NV12 render targets.
 - **Audio:** with *Nur Spielsound* (the default) only the League process is captured, through WASAPI process loopback; otherwise, or if that fails, everything on the default output device. An optional microphone is captured on its own thread and added sample by sample. The result is streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync. Writing to FFmpeg runs on its own thread with a 200 ms capture buffer, because a blocked write would otherwise drop audio.
 - **Ring buffer:** FFmpeg writes 2-second MPEG-TS segments to `%TEMP%\clipr-buffer`, overwriting the oldest after 90 seconds.
-- **Clips:** when a highlight the settings ask for happens (or the clip key is pressed), Clipr waits the post-roll (5 s by default), then picks every segment written since the pre-roll (15 s by default) before the event and joins them with FFmpeg's concat demuxer into `Videos\Clipr\<date>_<highlight>.mp4`. Events close together (a kill followed by a double kill) are merged into one clip.
+- **Clips:** when a highlight the settings ask for happens (or the clip key is pressed), Clipr waits the post-roll (5 s by default), then picks every segment written since the pre-roll (15 s by default) before the event and joins them with FFmpeg's concat demuxer into `Videos\Clipr\<game start>_<champion>\<date>_<highlight>.mp4`, one folder per game. Events close together (a kill followed by a double kill) are merged into one clip.
 - **Lifetime:** FFmpeg only runs while a League game is in progress. A Windows job object ensures it dies with Clipr, even after a crash.
 
 ## League event detection
@@ -42,11 +42,11 @@ Events that already happened when Clipr attaches mid-game are ignored.
 
 ## Game log
 
-Each match gets a JSON file in `Videos\Clipr\games\`, named after the time recording started. It holds the champion, the result, the game length and every highlight with its game time, clip file and offset within the clip. The timeline in the UI is built from these files. Clips without a game log, for example from older versions, appear under *Einzelne Clips*.
+Each match gets a `game.json` in its folder next to its clips. It holds the champion, the result, the game length and every highlight with its game time, clip file and offset within the clip. The timeline in the UI is built from these files. Clips without a game log, for example from 0.1.0, appear under *Einzelne Clips*.
 
 ## Favorites and storage limit
 
-Favorites are a list of clip file names in `Videos\Clipr\favorites.json`. The storage limit lives in `%APPDATA%\Clipr\settings.json`. After every saved clip, at startup and when the limit changes, Clipr adds up the size of all clips and permanently deletes the oldest ones until everything fits. Favorites and the newest clip are never deleted. Deleting a game by hand moves its clips to the recycle bin instead.
+Favorites are a list of clip paths, relative to the clip folder, in `Videos\Clipr\favorites.json`. The storage limit lives in `%APPDATA%\Clipr\settings.json`. After every saved clip, at startup and when the limit changes, Clipr adds up the size of all clips and permanently deletes the oldest ones until everything fits. Favorites and the newest clip are never deleted. Deleting a game by hand moves its clips to the recycle bin instead.
 
 ## Updates (`src/update.rs`)
 
