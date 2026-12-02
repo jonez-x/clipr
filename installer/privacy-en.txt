@@ -4,7 +4,7 @@ Clipr runs entirely on your computer. There is no account, no telemetry and no u
 
 Clipr makes only two kinds of connections:
 
-1. To the League of Legends client on your own computer (https://127.0.0.1:2999), to detect highlights. This connection never leaves your computer.
+1. To the League of Legends client on your own computer (https://127.0.0.1:2999), to detect highlights. This connection never leaves your computer. Counter-Strike 2 sends its game state to Clipr the other way round (http://127.0.0.1:47130), also only on your computer.
 
 2. To GitHub (api.github.com), at startup and once a day, to check for a new version of Clipr. It sends only what every web request contains: your IP address and the Clipr version. An update is downloaded only when you click "Update".
 

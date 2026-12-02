@@ -577,7 +577,7 @@ export component AppWindow inherits Window {
 
     in property <bool> recording;
     in property <int> clip-saved; // zählt hoch, wenn ein Clip gespeichert wurde
-    in property <string> status: "Wartet auf ein League-Spiel";
+    in property <string> status: "Wartet auf League oder CS2";
     in property <string> notice;
     in property <bool> zoomed; // maximiert (eigener Name, maximized ist eingebaut)
 
@@ -809,7 +809,7 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "Starte ein League-Spiel. Kills, Multikills, Aces und Siege landen automatisch hier.";
+                    text: "Starte ein Spiel in League oder Counter-Strike 2. Kills, Multikills, Aces und Siege landen automatisch hier.";
                     font-size: 13px;
                     color: Theme.text-2;
                     horizontal-alignment: center;

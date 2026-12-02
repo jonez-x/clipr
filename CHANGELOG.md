@@ -4,6 +4,12 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- Counter-Strike 2 support: kills, double to quadra kills in a round, aces (five kills in a round), assists, deaths and match wins, detected through Valve's Game State Integration. Clipr installs the config file into every CS2 installation it finds in your Steam libraries
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
@@ -62,6 +68,7 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jonez-x/clipr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jonez-x/clipr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jonez-x/clipr/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 # Architecture
 
-Clipr keeps its own code small by letting FFmpeg do the heavy media work. The Rust app adds what FFmpeg can't do: game audio, League event detection, clip bookkeeping and the UI.
+Clipr keeps its own code small by letting FFmpeg do the heavy media work. The Rust app adds what FFmpeg can't do: game audio, League and Counter-Strike 2 event detection, clip bookkeeping and the UI.
 
 ## Goals
 
@@ -20,11 +20,11 @@ Game audio (+ mic) ── WASAPI (Rust), mixed ── raw PCM over stdin ──�
 League Live Client API ── polled every second ──► highlight? ── wait 5 s ──► concat segments → MP4
 ```
 
-- **Video:** Clipr finds the League window, works out which monitor it's on and its client area, and passes that region to FFmpeg's `ddagrab`. Without a League window it falls back to the main monitor. `scale_d3d11` converts it to NV12 on the GPU (and scales it down for 1080p or 720p), then the hardware encoder of the detected graphics card (`hevc_nvenc`, `hevc_amf`, or `hevc_qsv` after `hwmap`) encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that. The FFmpeg build patches `scale_d3d11` to allocate single textures instead of a texture array, which NVIDIA drivers reject for NV12 render targets.
-- **Audio:** with *Nur Spielsound* (the default) only the League process is captured, through WASAPI process loopback; otherwise, or if that fails, everything on the default output device. An optional microphone is captured on its own thread and added sample by sample. The result is streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync. Writing to FFmpeg runs on its own thread with a 200 ms capture buffer, because a blocked write would otherwise drop audio.
+- **Video:** Clipr finds the game window (League or Counter-Strike 2), works out which monitor it's on and its client area, and passes that region to FFmpeg's `ddagrab`. Without a game window it falls back to the main monitor. `scale_d3d11` converts it to NV12 on the GPU (and scales it down for 1080p or 720p), then the hardware encoder of the detected graphics card (`hevc_nvenc`, `hevc_amf`, or `hevc_qsv` after `hwmap`) encodes it. HEVC is used because H.264 NVENC is limited to 4096 px width, and ultrawide monitors exceed that. The FFmpeg build patches `scale_d3d11` to allocate single textures instead of a texture array, which NVIDIA drivers reject for NV12 render targets.
+- **Audio:** with *Nur Spielsound* (the default) only the game process is captured, through WASAPI process loopback; otherwise, or if that fails, everything on the default output device. An optional microphone is captured on its own thread and added sample by sample. The result is streamed to FFmpeg as 48 kHz float PCM. Loopback delivers nothing during silence, so Clipr pads with zeros to keep audio and video in sync. Writing to FFmpeg runs on its own thread with a 200 ms capture buffer, because a blocked write would otherwise drop audio.
 - **Ring buffer:** FFmpeg writes 2-second MPEG-TS segments to `%TEMP%\clipr-buffer`, overwriting the oldest after 90 seconds.
 - **Clips:** when a highlight the settings ask for happens (or the clip key is pressed), Clipr waits the post-roll (5 s by default), then picks every segment written since the pre-roll (15 s by default) before the event and joins them with FFmpeg's concat demuxer into `Videos\Clipr\<game start>_<champion>\<date>_<highlight>.mp4`, one folder per game. Events close together (a kill followed by a double kill) are merged into one clip.
-- **Lifetime:** FFmpeg only runs while a League game is in progress. A Windows job object ensures it dies with Clipr, even after a crash.
+- **Lifetime:** FFmpeg only runs while a League game or a Counter-Strike 2 match is in progress. A Windows job object ensures it dies with Clipr, even after a crash.
 
 ## League event detection
 
@@ -39,6 +39,21 @@ Clipr polls `https://127.0.0.1:2999/liveclientdata/allgamedata`, the official lo
 | `GameEnd` | Your team won |
 
 Events that already happened when Clipr attaches mid-game are ignored.
+
+## Counter-Strike 2 event detection
+
+CS2 has no API to poll. Instead, Valve's Game State Integration makes the game send its state to a local HTTP address whenever something changes. At startup Clipr reads the Steam path from the registry, finds every library in `libraryfolders.vdf` and writes `gamestate_integration_clipr.cfg` into each CS2 `game\csgo\cfg` folder that lacks it. CS2 then posts JSON to `http://127.0.0.1:47130`, with a fixed token so Clipr ignores other senders.
+
+Highlights come from comparing two consecutive states of your own player:
+
+| Change | Highlight |
+|---|---|
+| Kills this round go up | Kill, or Doublekill to Quadrakill, or Ace at five |
+| Assists go up | Assist |
+| Deaths go up | Tod |
+| Match reaches `gameover` with your team ahead | Sieg |
+
+Warmup does not count. While you are dead CS2 reports the player you spectate; Clipr ignores those values and starts comparing afresh once you are back. A match counts as over when CS2 is back in the main menu or has not reported for 30 seconds. CS2 has no game clock in its state, so the timeline counts from the start of the recording, and the map name takes the place of the champion.
 
 ## Game log
 

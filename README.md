@@ -4,7 +4,7 @@
 
 # Clipr
 
-**Ultra-lightweight, open-source auto-clip recorder for League of Legends.**
+**Ultra-lightweight, open-source auto-clip recorder for League of Legends and Counter-Strike 2.**
 No paywall. No cloud. No ads. No account.
 
 [![CI](https://github.com/jonez-x/clipr/actions/workflows/ci.yml/badge.svg)](https://github.com/jonez-x/clipr/actions/workflows/ci.yml)
@@ -19,10 +19,11 @@ Clipr sits in your system tray and keeps the last 90 seconds of your game in a r
 ## Features
 
 - **Automatic highlights:** kills, double to penta kills, aces, Dragon/Baron/Herald and victories, detected through Riot's official Live Client Data API
+- **Counter-Strike 2:** kills, multikills in a round, aces and match wins, detected through Valve's official Game State Integration
 - **Light on resources:** around 30 MB of RAM, the GPU does the encoding (NVIDIA, AMD or Intel), and saving a clip is a lossless remux that takes under a second
 - **Match timeline:** every game gets a timeline with an icon per highlight, plus a built-in player
 - **Light and dark mode:** follows Windows, or pick one in the settings
-- **Only the game:** Clipr records just the League window, not Discord or your browser next to it
+- **Only the game:** Clipr records just the game window, not Discord or your browser next to it
 - **Favorites and storage limit:** star the clips you want to keep, and let Clipr delete the oldest ones once a size limit is reached
 - **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V
 - **Anti-cheat friendly:** Clipr never injects into or reads from the game process. It captures the screen through the Windows Desktop Duplication API.
@@ -33,14 +34,16 @@ Clipr sits in your system tray and keeps the last 90 seconds of your game in a r
 
 1. Download [`clipr-setup.exe`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-setup.exe) from the latest release and run it. No admin rights needed, FFmpeg is included.
 2. Keep *Start with Windows* checked, so Clipr waits quietly in the tray and records every game.
-3. Play League. The tray icon's dot turns red while Clipr is recording.
+3. Play League or Counter-Strike 2. The tray icon's dot turns red while Clipr is recording.
+
+For Counter-Strike 2, Clipr places a small file, `gamestate_integration_clipr.cfg`, in the game's `cfg` folder when it starts. If CS2 was already running, restart it once.
 
 To update, click *Update* in the title bar when it appears, or run the newer installer over the old one. Uninstalling from *Settings → Apps* keeps your clips in `Videos\Clipr`. Prefer no installer? [`clipr-windows-x64.zip`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-windows-x64.zip) is the portable version.
 
 **Requirements:** Windows 10 (version 2004 or later) or Windows 11, and a graphics card with hardware HEVC encoding: NVIDIA (GTX 950 or newer), AMD (RX 400 or newer) or Intel (6th generation or newer). AMD and Intel are untested so far; please report how they work.
 
 > [!TIP]
-> Run League in **borderless** mode. Exclusive fullscreen can stop screen capture on some systems.
+> Run the game in **borderless** (windowed fullscreen) mode. Exclusive fullscreen can stop screen capture on some systems.
 
 ## Usage
 
@@ -58,7 +61,7 @@ The interface is currently in German. Translations are welcome, see [CONTRIBUTIN
 
 ## How it works
 
-FFmpeg captures the League window with `ddagrab` and encodes on the GPU into 2-second segments, forming a 90-second ring buffer. Clipr supplies the game audio (and optionally your microphone) through WASAPI, polls the League client's local API once per second, and stitches the matching segments into a clip without re-encoding. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+FFmpeg captures the game window with `ddagrab` and encodes on the GPU into 2-second segments, forming a 90-second ring buffer. Clipr supplies the game audio (and optionally your microphone) through WASAPI, polls the League client's local API once per second (Counter-Strike 2 sends its game state to Clipr instead), and stitches the matching segments into a clip without re-encoding. More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Roadmap
 
@@ -67,6 +70,7 @@ FFmpeg captures the League window with `ddagrab` and encodes on the GPU into 2-s
 - [x] Microphone track
 - [x] More settings (clip length, quality, which events to clip)
 - [ ] English UI and translations
+- [x] Counter-Strike 2
 - [ ] More games
 
 Have an idea? [Open a feature request](https://github.com/jonez-x/clipr/issues/new?template=feature_request.yml).

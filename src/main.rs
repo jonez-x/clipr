@@ -1,4 +1,4 @@
-//! Clipr: nimmt League of Legends im Hintergrund auf und speichert Highlights automatisch als MP4.
+//! Clipr: nimmt League of Legends und Counter-Strike 2 im Hintergrund auf und speichert Highlights automatisch als MP4.
 //!
 //! FFmpeg nimmt Bild (ddagrab + NVENC) in einen 60-s-Ringpuffer aus 2-s-Segmenten auf.
 //! Diese App liefert den Spielsound (WASAPI-Loopback), liest die League Live Client API
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 slint::include_modules!();
 
+mod cs2;
 mod hotkey;
 mod player;
 mod update;
@@ -202,7 +203,19 @@ fn crop_to_monitor(window: Rect, monitor: Rect, output: u32) -> Option<Region> {
     })
 }
 
-/// Sucht das League-Spielfenster, damit nur das Spiel aufgenommen wird und nicht Discord oder der Browser daneben.
+/// Fenster des laufenden Spiels: League (nicht der Client) oder Counter-Strike 2.
+fn game_window() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::w;
+    unsafe {
+        FindWindowW(w!("RiotWindowClass"), None)
+            .or_else(|_| FindWindowW(None, w!("League of Legends (TM) Client")))
+            .or_else(|_| FindWindowW(None, w!("Counter-Strike 2")))
+            .ok()
+    }
+}
+
+/// Sucht das Spielfenster, damit nur das Spiel aufgenommen wird und nicht Discord oder der Browser daneben.
 /// shortcut: Bereich wird beim Spielstart festgelegt, Verschieben des Fensters im Spiel wird nicht nachgeführt.
 fn game_region() -> Option<Region> {
     use windows::Win32::Foundation::{POINT, RECT};
@@ -210,12 +223,9 @@ fn game_region() -> Option<Region> {
     use windows::Win32::Graphics::Gdi::{
         ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect};
-    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let hwnd = game_window()?;
     unsafe {
-        let hwnd = FindWindowW(w!("RiotWindowClass"), None)
-            .or_else(|_| FindWindowW(None, w!("League of Legends (TM) Client")))
-            .ok()?;
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client).ok()?;
         let mut origin = POINT::default();
@@ -252,7 +262,7 @@ fn start_recorder(buffer: &Path, settings: &Settings) -> std::io::Result<Child> 
             "ddagrab=framerate={fps}:output_idx={}:offset_x={}:offset_y={}:video_size={}x{}",
             r.output, r.x, r.y, r.w, r.h
         ),
-        None => format!("ddagrab=framerate={fps}"), // kein League-Fenster gefunden: ganzer Hauptmonitor
+        None => format!("ddagrab=framerate={fps}"), // kein Spielfenster gefunden: ganzer Hauptmonitor
     };
     // Auf der Grafikkarte nach NV12 wandeln (und auf Wunsch verkleinern): alle drei Encoder nehmen das direkt,
     // die CPU fasst kein Bild an.
@@ -300,7 +310,7 @@ fn start_recorder(buffer: &Path, settings: &Settings) -> std::io::Result<Child> 
     Ok(child)
 }
 
-/// Schickt den Ton als rohes PCM an FFmpeg: den Spielsound (nur League oder alles, was Windows ausgibt)
+/// Schickt den Ton als rohes PCM an FFmpeg: den Spielsound (nur das Spiel oder alles, was Windows ausgibt)
 /// und auf Wunsch das Mikrofon dazugemischt. `mic`: Geräte-ID, leer = Standardmikrofon.
 fn pump_audio(
     mut out: impl Write + Send + 'static,
@@ -353,11 +363,10 @@ fn stream_format() -> wasapi::WaveFormat {
     wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Float, SAMPLE_RATE, 2, None)
 }
 
-/// Prozess-ID des League-Spiels (nicht des Clients), über sein Fenster.
-fn league_pid() -> Option<u32> {
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
-    use windows::core::w;
-    let hwnd = unsafe { FindWindowW(w!("RiotWindowClass"), None) }.ok()?;
+/// Prozess-ID des Spiels, über sein Fenster.
+fn game_pid() -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let hwnd = game_window()?;
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     (pid != 0).then_some(pid)
@@ -375,7 +384,7 @@ fn capture_output(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let enumerator = wasapi::DeviceEnumerator::new()?;
     let buffer_duration_hns = 2_000_000; // 200 ms Puffer: genug Reserve, falls ein Durchlauf länger dauert
-    let process = game_only.then(league_pid).flatten().and_then(|pid| {
+    let process = game_only.then(game_pid).flatten().and_then(|pid| {
         let mut client = wasapi::AudioClient::new_application_loopback_client(pid, true).ok()?;
         // Prozess-Loopback geht nur ereignisgesteuert; gelesen wird trotzdem im Takt unten.
         let mode = wasapi::StreamMode::EventsShared {
@@ -1430,7 +1439,7 @@ enum Update {
     Notice(String),
 }
 
-/// Läuft im Hintergrund-Thread: wartet auf League, nimmt auf und speichert Highlights.
+/// Läuft im Hintergrund-Thread: wartet auf League oder CS2, nimmt auf und speichert Highlights.
 /// `hotkeys` liefert den Zeitpunkt jedes Drucks auf die Clip-Taste.
 fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<SystemTime>) {
     let buffer = std::env::temp_dir().join("clipr-buffer");
@@ -1449,6 +1458,8 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
 
     let mut recorder: Option<Child> = None;
     let mut watcher = Watcher::default();
+    let mut cs_watcher = cs2::Watcher::default();
+    let mut started = Instant::now(); // CS2 hat keine Spielzeit: Sekunden seit Aufnahmebeginn
     let mut pending: Option<Pending> = None;
     let mut log: Option<GameLog> = None;
     let mut misses = 0u32; // Fehlversuche in Folge
@@ -1497,19 +1508,26 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
     };
 
     loop {
-        let game = agent
+        let league = agent
             .get(API)
             .call()
-            .and_then(|mut r| r.body_mut().read_json::<Game>());
-        match game {
-            Ok(game) => {
+            .and_then(|mut r| r.body_mut().read_json::<Game>())
+            .ok();
+        let cs = if league.is_none() {
+            cs2::latest()
+        } else {
+            None
+        };
+        match (&league, &cs) {
+            (Some(_), _) | (_, Some(_)) => {
                 misses = 0;
-                clock = Some((game.game_data.game_time, SystemTime::now()));
                 if recorder.is_none() {
                     match start_recorder(&buffer, &load_settings()) {
                         Ok(child) => {
                             recorder = Some(child);
                             watcher = Watcher::default();
+                            cs_watcher = cs2::Watcher::default();
+                            started = Instant::now();
                             log = Some(GameLog {
                                 id: local_timestamp(),
                                 ..Default::default()
@@ -1524,26 +1542,52 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                         }
                     }
                 }
+                // Beide Spiele auf dasselbe bringen: Spielzeit, Titel, Ergebnis, neue Highlights.
+                let (time, title, result, found) = match (&league, &cs) {
+                    (Some(game), _) => (
+                        game.game_data.game_time,
+                        my_champion(game),
+                        game.events
+                            .list
+                            .iter()
+                            .find(|e| e.event_name == "GameEnd")
+                            .map(|end| {
+                                if end.result == "Win" {
+                                    "Sieg"
+                                } else {
+                                    "Niederlage"
+                                }
+                            }),
+                        watcher.poll(game),
+                    ),
+                    (_, Some(state)) => (
+                        started.elapsed().as_secs_f64(),
+                        cs2::map_title(state),
+                        cs2::result(state),
+                        cs_watcher
+                            .poll(state)
+                            .into_iter()
+                            .map(|label| (Duration::ZERO, label))
+                            .collect(),
+                    ),
+                    _ => unreachable!(),
+                };
+                clock = Some((time, SystemTime::now()));
                 if let Some(log) = log.as_mut() {
-                    log.length = game.game_data.game_time;
+                    log.length = time;
                     if log.champion.is_empty() {
-                        log.champion = my_champion(&game);
+                        log.champion = title;
                     }
-                    if let Some(end) = game.events.list.iter().find(|e| e.event_name == "GameEnd") {
-                        log.result = if end.result == "Win" {
-                            "Sieg"
-                        } else {
-                            "Niederlage"
-                        }
-                        .into();
+                    if let Some(result) = result {
+                        log.result = result.into();
                     }
                 }
                 let settings = load_settings();
-                for (ago, label) in watcher.poll(&game) {
+                for (ago, label) in found {
                     if !settings.wants(&label) {
                         continue;
                     }
-                    let game_time = game.game_data.game_time - ago.as_secs_f64();
+                    let game_time = time - ago.as_secs_f64();
                     let at = SystemTime::now() - ago;
                     if let Some(done) = plan_highlight(
                         &mut pending,
@@ -1559,12 +1603,11 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
             }
             // Ein Ruckler oder eine langsame Antwort ist noch kein Spielende: sonst ginge der Puffer verloren
             // und das Spiel zerfiele in zwei Einträge.
-            Err(_)
-                if {
-                    misses = misses.saturating_add(1);
-                    misses < GAME_OVER_AFTER
-                } => {}
-            Err(_) => {
+            _ if {
+                misses = misses.saturating_add(1);
+                misses < GAME_OVER_AFTER
+            } => {}
+            _ => {
                 clock = None;
                 if let Some(mut child) = recorder.take() {
                     if let Some(p) = pending.take() {
@@ -2268,6 +2311,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let (pressed, hotkeys) = std::sync::mpsc::channel();
     hotkey::init(pressed);
+    cs2::init();
     hotkey::register(load_settings().hotkey);
     let (weak, tray_weak) = (window.as_weak(), tray.as_weak());
     thread::spawn(move || {
@@ -2281,7 +2325,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             if on {
                                 "Aufnahme läuft"
                             } else {
-                                "Wartet auf ein League-Spiel"
+                                "Wartet auf League oder CS2"
                             }
                             .into(),
                         );

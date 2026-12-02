@@ -4,7 +4,7 @@ Clipr läuft vollständig auf deinem Computer. Es gibt kein Konto, keine Telemet
 
 Clipr baut nur zwei Arten von Verbindungen auf:
 
-1. Zum League-of-Legends-Client auf deinem eigenen Computer (https://127.0.0.1:2999), um Highlights zu erkennen. Diese Verbindung verlässt deinen Computer nicht.
+1. Zum League-of-Legends-Client auf deinem eigenen Computer (https://127.0.0.1:2999), um Highlights zu erkennen. Diese Verbindung verlässt deinen Computer nicht. Counter-Strike 2 schickt umgekehrt seinen Spielstand an Clipr (http://127.0.0.1:47130), ebenfalls nur auf deinem Computer.
 
 2. Zu GitHub (api.github.com), beim Start und einmal am Tag, um nach einer neuen Version von Clipr zu fragen. Dabei wird nur übertragen, was jede Web-Anfrage enthält: deine IP-Adresse und die Clipr-Version. Ein Update wird nur geladen, wenn du auf "Update" klickst.
 
