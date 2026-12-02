@@ -4,27 +4,14 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
-### Added
-
-- Settings for which highlights get a clip, now including assists and deaths (off by default)
-- Adjustable clip length: 5 to 30 seconds before the highlight, 2 to 15 after
-- Clip key (Alt+F10 by default, or Alt+F9, Ctrl+Shift+S, or off) that saves the last seconds at any time during a game
-- AMD (`hevc_amf`) and Intel (`hevc_qsv`) encoders, picked automatically from the graphics card or chosen by hand
-- Recording resolution (as the game, 1080p, 720p), 30 or 60 fps and three quality levels; scaling runs on the GPU
-- Game sound only: records just League through Windows' process loopback, so Discord and music stay out (on by default)
-- Optional microphone recording with device choice, mixed into the clip's audio
-- Choose where clips are stored
-- Start with Windows can now be switched in the app
-- The ring buffer holds 90 seconds instead of 60
-
-## [0.1.0] - 2026-11-30
+## [0.1.0] - 2026-12-02
 
 First public version.
 
 ### Added
 
 - Automatic League of Legends clips for kills, multikills, aces, Dragon/Baron/Herald and victories, detected through the Live Client Data API
-- 60-second ring buffer recorded with FFmpeg (`ddagrab` and HEVC NVENC) and game audio through WASAPI loopback
+- 90-second ring buffer recorded with FFmpeg (`ddagrab` and hardware HEVC) and game audio through WASAPI
 - Lossless clip saving by stitching buffer segments, with a thumbnail per clip
 - Game log per match: champion, result, duration and every highlight with its game time
 - Desktop app with system tray, game list, built-in player and match timeline
@@ -47,6 +34,15 @@ First public version.
 - Games grouped by day, a favorites list, and deleting a whole game
 - Favorite clips (star or F key), which are never deleted automatically
 - Optional storage limit that deletes the oldest clips once exceeded
+- Settings for which highlights get a clip, including assists and deaths (off by default)
+- Adjustable clip length: 5 to 30 seconds before the highlight, 2 to 15 after
+- Clip key (Alt+F10 by default, or Alt+F9, Ctrl+Shift+S, or off) that saves the last seconds at any time during a game
+- AMD (`hevc_amf`) and Intel (`hevc_qsv`) encoders, picked automatically from the graphics card or chosen by hand
+- Recording resolution (as the game, 1080p, 720p), 30 or 60 fps and three quality levels; scaling runs on the GPU
+- Game sound only: records just League through Windows' process loopback, so Discord and music stay out (on by default)
+- Optional microphone recording with device choice, mixed into the clip's audio
+- Choose where clips are stored
+- Start with Windows can now be switched in the app
 
 [Unreleased]: https://github.com/jonez-x/clipr/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/jonez-x/clipr/releases/tag/v0.1.0
