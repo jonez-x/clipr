@@ -25,7 +25,7 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 - **Favorites and storage limit:** star the clips you want to keep, and let Clipr delete the oldest ones once a size limit is reached
 - **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V
 - **Anti-cheat friendly:** Clipr never injects into or reads from the game process. It captures the screen through the Windows Desktop Duplication API.
-- **Local only:** clips stay in `Videos\Clipr`. No telemetry, no uploads. The only request to the internet is an optional daily update check against GitHub.
+- **Local only:** clips stay in `Videos\Clipr`. No telemetry, no uploads. The only request to the internet is an optional daily update check against GitHub ([privacy policy](PRIVACY.md)).
 - **One-click updates:** when a new version is out, an *Update* button appears in the title bar
 
 ## Install
@@ -83,7 +83,20 @@ The binary is `target\release\clipr.exe`. The full development setup, including 
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as described in [SECURITY.md](SECURITY.md). How releases are built and signed is described in the [code signing policy](docs/CODE_SIGNING.md).
+Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Signing is applied for and not active yet, so current releases are unsigned.
+
+- **Committers and reviewers:** [jonez-x](https://github.com/jonez-x)
+- **Approvers:** [jonez-x](https://github.com/jonez-x)
+
+Signed files are built only by the [release workflow](.github/workflows/release.yml) from the tagged source. Details are in the full [code signing policy](docs/CODE_SIGNING.md).
+
+## Privacy
+
+Clipr sends no data anywhere. The only connection to the internet is an optional daily update check against GitHub, which you can turn off in the settings. See the [privacy policy](PRIVACY.md).
 
 ## License
 

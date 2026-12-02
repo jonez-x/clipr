@@ -6,7 +6,7 @@
 ; Ergebnis: dist\clipr-setup.exe. Ein neuer Installer über eine bestehende Installation ist ein Update.
 
 #ifndef AppVersion
-  #define AppVersion "0.0.0-dev"
+  #define AppVersion "0.0.0"
 #endif
 #ifndef FfmpegDir
   #error FfmpegDir fehlt: /DFfmpegDir=<Ordner mit ffmpeg.exe und ffprobe.exe>
@@ -36,6 +36,13 @@ OutputBaseFilename=clipr-setup
 SetupIconFile=..\assets\logo\clipr.ico
 UninstallDisplayIcon={app}\clipr.exe
 UninstallDisplayName=Clipr
+; Gleicher Produktname und gleiche Version in jedem signierten Build
+VersionInfoProductName=Clipr
+VersionInfoDescription=Clipr Setup
+VersionInfoVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoCompany=jonez-x
+VersionInfoCopyright=GPL-3.0
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
@@ -43,8 +50,9 @@ SolidCompression=yes
 CloseApplications=no
 
 [Languages]
-Name: "de"; MessagesFile: "compiler:Languages\German.isl"
-Name: "en"; MessagesFile: "compiler:Default.isl"
+; Datenschutzhinweis vor der Installation (verlangt von der SignPath Foundation, siehe docs/CODE_SIGNING.md)
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"; InfoBeforeFile: "privacy-de.txt"
+Name: "en"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "privacy-en.txt"
 
 [CustomMessages]
 de.Autostart=Mit Windows starten (still im Tray, nimmt jedes Spiel auf)

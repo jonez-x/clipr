@@ -26,6 +26,7 @@ First public version.
 - A short hiccup of the League API no longer ends the recording
 - Installer (`clipr-setup.exe`): per-user install without admin rights, Start menu entry, optional start with Windows (quietly in the tray via `--tray`), in-place updates and a clean uninstall that keeps your clips
 - In-app updates: a daily check against GitHub releases (can be turned off), and an *Update* button that downloads the installer, verifies its SHA-256 and restarts Clipr
+- Privacy policy, shown by the installer before installing, and a code signing policy for SignPath Foundation
 - Minimal LGPL FFmpeg build with only what Clipr uses: the installer shrinks from 121.5 MB to 9.5 MB and clips decode slightly faster
 - Games grouped by day, a favorites list, and deleting a whole game
 - Favorite clips (star or F key), which are never deleted automatically

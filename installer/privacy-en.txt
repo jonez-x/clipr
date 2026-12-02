@@ -1,0 +1,13 @@
+﻿Privacy
+
+Clipr runs entirely on your computer. There is no account, no telemetry and no uploads. Recordings, clips, game logs, favorites and settings never leave your computer.
+
+Clipr makes only two kinds of connections:
+
+1. To the League of Legends client on your own computer (https://127.0.0.1:2999), to detect highlights. This connection never leaves your computer.
+
+2. To GitHub (api.github.com), at startup and once a day, to check for a new version of Clipr. It sends only what every web request contains: your IP address and the Clipr version. An update is downloaded only when you click "Update".
+
+You can turn off the update check at any time: gear icon at the top right, "Nach Updates suchen". Clipr then makes no connection to the internet at all.
+
+Full privacy policy: https://github.com/jonez-x/clipr/blob/main/PRIVACY.md
