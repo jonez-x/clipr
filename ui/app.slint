@@ -1,4 +1,4 @@
-import { Slider, ListView, Switch, SpinBox } from "std-widgets.slint";
+import { Slider, ListView, Switch, SpinBox, Palette } from "std-widgets.slint";
 // IBM Plex (SIL OFL, siehe fonts/OFL.txt) wird eingebettet: gleiches Schriftbild auf jedem PC.
 import "fonts/IBMPlexSans-Regular.ttf";
 import "fonts/IBMPlexSans-Medium.ttf";
@@ -6,8 +6,11 @@ import "fonts/IBMPlexSans-SemiBold.ttf";
 import "fonts/IBMPlexMono-Regular.ttf";
 
 export struct GameItem {
-    title: string,
-    meta: string,
+    title: string,   // Champion (oder „Favoriten“, „Einzelne Clips“)
+    result: string,  // Sieg, Niederlage oder leer
+    time: string,    // Uhrzeit des Spielstarts
+    kinds: [int],    // Highlights als Mini-Icons, siehe Icons.event
+    more: int,       // weitere Highlights, die nicht mehr als Icon passen
     header: string,  // Tagesüberschrift, nur beim ersten Spiel eines Tages gesetzt
     favorites: bool, // die Favoriten-Liste statt eines echten Spiels
 }
@@ -22,20 +25,27 @@ export struct EventItem {
     pos: float,     // 0…1 auf der Spiel-Zeitleiste
 }
 
-// Graphit-Rampe: Farbe kommt nur aus dem Spielbild und dem Aufnahme-Punkt.
+// Zwei neutrale Rampen. Dunkel ist fast schwarz, hell ein klares Grau mit weißen Flächen.
+// Farbe kommt nur aus dem Spielbild und dem Aufnahme-Punkt.
 global Theme {
-    out property <color> deep: #0f0f10;
-    out property <color> page: #141415;
-    out property <color> card: #19191b;
-    out property <color> raised: #232325;
-    out property <color> pressed: #2c2c2f;
-    out property <color> hairline: #ededed14;
-    out property <color> text: #ededed;
-    out property <color> text-2: #a1a1a6;
-    out property <color> muted: #85858b;
-    out property <color> rec: #e5484d;
+    in-out property <bool> dark: true;
+    out property <color> deep: dark ? #050506 : #ececef;
+    out property <color> page: dark ? #09090a : #f7f7f8;
+    out property <color> card: dark ? #111113 : #ffffff;
+    out property <color> raised: dark ? #19191c : #e8e8eb;
+    out property <color> pressed: dark ? #222226 : #dcdce0;
+    out property <color> hairline: dark ? #f5f5f714 : #11111314;
+    out property <color> text: dark ? #f2f2f3 : #111113;
+    out property <color> text-2: dark ? #a3a3ab : #52525a;
+    out property <color> muted: dark ? #7c7c85 : #6c6c74;
+    out property <color> primary-hover: dark ? #ffffff : #2c2c31;
+    out property <color> primary-pressed: dark ? #c8c8cc : #3a3a40;
+    out property <color> scrim: dark ? #000000b0 : #00000059;
+    out property <color> rec: dark ? #e5484d : #dc3e42;
     out property <string> mono: "IBM Plex Mono";
+    // Eine Kurve für alles; kurz für Rückmeldung, länger für Erscheinen
     out property <duration> quick: 150ms;
+    out property <duration> enter: 280ms;
 }
 
 global Icons {
@@ -52,13 +62,46 @@ global Icons {
     }
 }
 
+// Aufnahme-Punkt. Bei Aufnahmestart und gespeichertem Clip sendet er einmal einen Ring aus:
+// lebendig, ohne Endlos-Animation, die das Fenster ständig neu zeichnen würde.
 component RecDot inherits Rectangle {
     in property <bool> live;
+    in property <int> pulse; // jede Änderung löst einen Ring aus
+    property <bool> ping;
+    changed pulse => { ping = true; ping-timer.running = true; }
+    changed live => { if live { ping = true; ping-timer.running = true; } }
+    ping-timer := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => { self.running = false; root.ping = false; }
+    }
+
     width: 8px;
     height: 8px;
     border-radius: 4px;
     background: live ? Theme.rec : Theme.muted;
     animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+    ring := Rectangle {
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        border-width: 1.5px;
+        border-color: Theme.rec;
+        opacity: 0;
+        transform-scale-x: 280%;
+        transform-scale-y: 280%;
+        states [
+            pinging when root.ping: {
+                opacity: 0.8;
+                transform-scale-x: 100%;
+                transform-scale-y: 100%;
+                out {
+                    animate opacity, transform-scale-x, transform-scale-y { duration: 700ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                }
+            }
+        ]
+    }
 }
 
 // Heller Rahmen um das per Tastatur fokussierte Element (nur bei Tab, nicht beim Klicken).
@@ -71,7 +114,7 @@ component FocusRing inherits Rectangle {
     border-color: Theme.text;
 }
 
-// Text-Knopf im Clipr-Stil: hell für die Hauptaktion, dezent für alles andere.
+// Text-Knopf im Clipr-Stil: hell (bzw. dunkel im Hellmodus) für die Hauptaktion, dezent für alles andere.
 component TextButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
@@ -82,11 +125,14 @@ component TextButton inherits Rectangle {
     width: label.preferred-width + 32px;
     border-radius: 8px;
     background: !enabled ? Theme.raised
-        : primary ? (touch.pressed ? #c4c4c8 : touch.has-hover ? #ffffff : Theme.text)
+        : primary ? (touch.pressed ? Theme.primary-pressed : touch.has-hover ? Theme.primary-hover : Theme.text)
         : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : Theme.card;
     border-width: primary && enabled ? 0 : 1px;
     border-color: Theme.hairline;
+    transform-scale-x: touch.pressed ? 97% : 100%;
+    transform-scale-y: touch.pressed ? 97% : 100%;
     animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate transform-scale-x, transform-scale-y { duration: 90ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     accessible-role: button;
     accessible-label: text;
     accessible-enabled: enabled;
@@ -114,6 +160,44 @@ component TextButton inherits Rectangle {
     if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
 }
 
+// Ein Feld einer Auswahl wie System | Hell | Dunkel.
+component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 28px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: selected ? Theme.card : touch.has-hover ? Theme.pressed : transparent;
+    border-width: selected ? 1px : 0;
+    border-color: Theme.hairline;
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: selected;
+    accessible-action-default => { clicked(); }
+
+    Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: root.selected ? 500 : 400;
+        color: root.selected ? Theme.text : Theme.text-2;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
+}
+
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label; // Tooltip und Screenreader
@@ -128,7 +212,10 @@ component IconButton inherits Rectangle {
         : close && touch.has-hover ? Theme.rec
         : touch.pressed ? Theme.pressed
         : touch.has-hover ? Theme.raised : transparent;
+    transform-scale-x: touch.pressed ? 92% : 100%;
+    transform-scale-y: touch.pressed ? 92% : 100%;
     animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate transform-scale-x, transform-scale-y { duration: 90ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
@@ -139,7 +226,9 @@ component IconButton inherits Rectangle {
         width: 18px;
         height: 18px;
         colorize: !root.enabled ? Theme.muted.with-alpha(0.4)
+            : root.close && touch.has-hover ? #ffffff
             : touch.has-hover ? Theme.text : Theme.text-2;
+        animate colorize { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -158,6 +247,7 @@ component IconButton inherits Rectangle {
     if label != "": Tooltip { text: @markdown("\{root.label}"); }
 }
 
+// Ein Spiel in der Seitenleiste: Champion und Ergebnis, darunter die Highlights als Icons und die Uhrzeit.
 component GameRow inherits Rectangle {
     in property <GameItem> game;
     in property <bool> selected;
@@ -168,7 +258,7 @@ component GameRow inherits Rectangle {
     background: selected ? Theme.raised : touch.has-hover ? Theme.card : transparent;
     animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     accessible-role: list-item;
-    accessible-label: game.title;
+    accessible-label: game.title + " " + game.result + " " + game.time;
     accessible-item-selected: selected;
 
     touch := TouchArea {
@@ -183,45 +273,74 @@ component GameRow inherits Rectangle {
         }
     }
     if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
-    HorizontalLayout {
+    VerticalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        spacing: 10px;
-        if game.favorites: VerticalLayout {
-            alignment: center;
-            Image {
-                source: @image-url("icons/star-filled.svg");
-                width: 16px;
-                height: 16px;
-                colorize: Theme.text-2;
+        alignment: center;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            if game.favorites: VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("icons/star-filled.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: Theme.text-2;
+                }
             }
-        }
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
             Text {
                 text: game.title;
                 font-size: 14px;
                 font-weight: 500;
                 color: Theme.text;
                 overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
             }
             Text {
-                text: game.meta;
+                text: game.result;
+                font-size: 12px;
+                color: game.result == "Sieg" ? Theme.text-2 : Theme.muted;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            height: 14px;
+            spacing: 6px;
+            for kind in game.kinds: Image {
+                source: Icons.event(kind);
+                width: 12px;
+                height: 12px;
+                y: 1px;
+                colorize: root.selected ? Theme.text-2 : Theme.muted;
+            }
+            if game.more > 0: Text {
+                text: "+" + game.more;
+                font-size: 11px;
+                font-family: Theme.mono;
+                color: Theme.muted;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: game.time;
                 font-size: 12px;
                 font-family: Theme.mono;
                 color: Theme.muted;
-                overflow: elide;
+                vertical-alignment: center;
             }
         }
     }
 }
 
 // Spielverlauf: eine Linie über die ganze Spieldauer, ein Icon pro Highlight.
+// Beim Spielwechsel steigen die Icons gestaffelt auf.
 component Timeline inherits VerticalLayout {
     in property <[EventItem]> events;
     in property <int> selected;
     in property <string> length;
+    in property <bool> entering;
     callback picked(int);
 
     spacing: 4px;
@@ -243,16 +362,29 @@ component Timeline inherits VerticalLayout {
             border-width: 2px;
             border-color: Theme.page; // trennt nah beieinander liegende Events
             background: active ? Theme.text : hit.has-hover ? Theme.pressed : Theme.raised;
+            transform-scale-x: hit.pressed ? 90% : 100%;
+            transform-scale-y: hit.pressed ? 90% : 100%;
             animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            animate transform-scale-x, transform-scale-y { duration: 90ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             accessible-role: button;
             accessible-label: e.label + " " + e.time;
             accessible-action-default => { root.picked(i); }
+            states [
+                hidden when root.entering: {
+                    opacity: 0;
+                    y: parent.height - 20px;
+                    out {
+                        animate opacity, y { duration: Theme.enter; delay: min(i, 10) * 25ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    }
+                }
+            ]
 
             Image {
                 source: Icons.event(e.kind);
                 width: 16px;
                 height: 16px;
                 colorize: active ? Theme.page : hit.has-hover ? Theme.text : Theme.text-2;
+                animate colorize { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             }
             if e.favorite: Rectangle {
                 x: parent.width - 8px;
@@ -278,12 +410,12 @@ component Timeline inherits VerticalLayout {
                 }
             }
             if fs.has-focus: FocusRing { width: 34px; height: 34px; radius: 8px; }
-            if active || hit.has-hover || fs.has-focus: Text {
+            if active || hit.has-hover || fs.has-focus: HorizontalLayout {
                 y: -18px;
-                x: (parent.width - self.width) / 2;
-                text: e.time == "" ? e.label : e.label + " · " + e.time;
-                font-size: 12px;
-                color: Theme.text;
+                x: (parent.width - self.preferred-width) / 2;
+                spacing: 6px;
+                Text { text: e.label; font-size: 12px; font-weight: 500; color: Theme.text; }
+                Text { text: e.time; font-size: 12px; font-family: Theme.mono; color: Theme.muted; }
             }
         }
     }
@@ -326,7 +458,20 @@ export component AppWindow inherits Window {
     background: Theme.page;
     default-font-family: "IBM Plex Sans";
 
+    // Darstellung: dunkel oder hell (aus Einstellung oder Windows), auch für Regler und Schalter
+    in property <bool> dark: true;
+    init => {
+        Theme.dark = root.dark;
+        Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+        keys.focus();
+    }
+    changed dark => {
+        Theme.dark = root.dark;
+        Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
     in property <bool> recording;
+    in property <int> clip-saved; // zählt hoch, wenn ein Clip gespeichert wurde
     in property <string> status: "Wartet auf ein League-Spiel";
     in property <string> notice;
     in property <bool> zoomed; // maximiert (eigener Name, maximized ist eingebaut)
@@ -334,7 +479,7 @@ export component AppWindow inherits Window {
     in property <[GameItem]> games;
     in-out property <int> selected-game: 0;
     in property <string> game-title;
-    in property <string> game-meta;
+    in property <[string]> game-facts; // Ergebnis, Uhrzeit, Spielzeit, Anzahl: nebeneinander statt mit Punkten
     in property <string> game-length;
     in property <bool> game-deletable;
     in property <[EventItem]> events;
@@ -346,6 +491,7 @@ export component AppWindow inherits Window {
     in-out property <int> limit-gb: 50;
     in property <string> storage-used;
     in-out property <bool> check-updates: true;
+    in-out property <int> theme-mode; // 0 wie Windows, 1 hell, 2 dunkel
     in property <string> app-version;
 
     // Update: Version des gefundenen Updates (leer = keins), läuft gerade eine Installation
@@ -374,7 +520,7 @@ export component AppWindow inherits Window {
     callback toggle-favorite(string);
     callback delete-game();
     callback open-settings();
-    callback apply-settings(bool, int, bool);
+    callback apply-settings(bool, int, bool, int);
     callback install-update();
     callback screen-resized(); // Player-Fläche hat sich geändert: Bild in neuer Größe dekodieren
 
@@ -388,11 +534,18 @@ export component AppWindow inherits Window {
     property <bool> has-event: root.selected-event >= 0 && root.selected-event < root.events.length;
     property <EventItem> current: has-event ? root.events[root.selected-event] : { };
 
+    // Beim Spielwechsel blendet der Inhalt kurz ein (ein Bild lang ausgeblendet, dann 280 ms Übergang).
+    property <bool> entering;
+    changed selected-game => { root.entering = true; enter-timer.running = true; }
+    enter-timer := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => { self.running = false; root.entering = false; }
+    }
+
     pure function clock(t: float) -> string {
         floor(t / 60) + ":" + (mod(floor(t), 60) < 10 ? "0" : "") + mod(floor(t), 60)
     }
-
-    init => { keys.focus(); }
 
     keys := FocusScope {
         focus-on-tab-navigation: false; // unsichtbar, Tab soll nur sichtbare Bedienelemente anspringen
@@ -453,7 +606,7 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             VerticalLayout {
                                 alignment: center;
-                                RecDot { live: root.recording; }
+                                RecDot { live: root.recording; pulse: root.clip-saved; }
                             }
                             Text {
                                 text: root.status;
@@ -469,6 +622,8 @@ export component AppWindow inherits Window {
                             vertical-alignment: center;
                             horizontal-alignment: right;
                             horizontal-stretch: 1;
+                            opacity: root.notice == "" ? 0 : 1;
+                            animate opacity { duration: Theme.enter; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                         }
                     }
                 }
@@ -552,145 +707,162 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { width: 1px; background: Theme.hairline; }
 
-                // Spiel: Player und Spielverlauf
-                VerticalLayout {
-                    padding: 24px;
-                    spacing: 16px;
+                // Spiel: Player und Spielverlauf, blendet beim Spielwechsel ein
+                Rectangle {
+                    states [
+                        hidden when root.entering: {
+                            opacity: 0;
+                            out { animate opacity { duration: Theme.enter; easing: cubic-bezier(0.22, 1, 0.36, 1); } }
+                        }
+                    ]
+                    VerticalLayout {
+                        padding: 24px;
+                        spacing: 16px;
 
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: 12px;
-                        Text {
-                            text: root.game-title;
-                            font-size: 20px;
-                            font-weight: 500;
-                            color: Theme.text;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 16px;
+                            Text {
+                                text: root.game-title;
+                                font-size: 20px;
+                                font-weight: 500;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 16px;
+                                horizontal-stretch: 1;
+                                for fact[i] in root.game-facts: Text {
+                                    text: fact;
+                                    font-size: 13px;
+                                    color: i == 0 ? Theme.text-2 : Theme.muted;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if root.game-deletable: IconButton {
+                                icon: @image-url("icons/trash.svg");
+                                label: "Spiel löschen (Favoriten bleiben)";
+                                clicked => { root.delete-game(); }
+                            }
                         }
-                        Text {
-                            text: root.game-meta;
-                            font-size: 12px;
-                            font-family: Theme.mono;
-                            color: Theme.muted;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                        if root.game-deletable: IconButton {
-                            icon: @image-url("icons/trash.svg");
-                            label: "Spiel löschen (Favoriten bleiben)";
-                            clicked => { root.delete-game(); }
-                        }
-                    }
 
-                    // Player
-                    Rectangle {
-                        vertical-stretch: 1;
-                        min-height: 240px;
-                        border-radius: 12px;
-                        clip: true;
-                        background: #000000;
-                        init => { root.screen-width = self.width; root.screen-height = self.height; }
-                        changed width => { root.screen-width = self.width; root.screen-resized(); }
-                        changed height => { root.screen-height = self.height; root.screen-resized(); }
-                        Image {
-                            source: root.frame;
-                            width: parent.width;
-                            height: parent.height;
-                            image-fit: contain;
-                        }
-                        if !root.has-event: Text {
-                            text: "Wähle ein Highlight";
-                            font-size: 13px;
-                            color: Theme.muted;
-                        }
-                        TouchArea {
-                            clicked => { root.toggle-play(); keys.focus(); }
-                        }
-                    }
-
-                    // Steuerung
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: 4px;
-                        IconButton { icon: @image-url("icons/chevron-left.svg"); label: "Vorheriges Highlight (←)"; enabled: root.selected-event > 0; clicked => { root.step(-1); } }
-                        IconButton {
-                            icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            label: root.playing ? "Pause (Leertaste)" : "Abspielen (Leertaste)";
-                            enabled: root.has-event;
-                            clicked => { root.toggle-play(); }
-                        }
-                        IconButton { icon: @image-url("icons/chevron-right.svg"); label: "Nächstes Highlight (→)"; enabled: root.selected-event < root.events.length - 1; clicked => { root.step(1); } }
-                        Rectangle { width: 8px; }
+                        // Player
                         Rectangle {
-                            horizontal-stretch: 1;
-                            Slider {
+                            vertical-stretch: 1;
+                            min-height: 240px;
+                            border-radius: 12px;
+                            clip: true;
+                            background: #000000;
+                            init => { root.screen-width = self.width; root.screen-height = self.height; }
+                            changed width => { root.screen-width = self.width; root.screen-resized(); }
+                            changed height => { root.screen-height = self.height; root.screen-resized(); }
+                            Image {
+                                source: root.frame;
                                 width: parent.width;
                                 height: parent.height;
-                                minimum: 0;
-                                maximum: max(root.duration, 0.1);
-                                value <=> root.position;
-                                enabled: root.has-event;
-                                released(v) => { root.seek(v); keys.focus(); }
+                                image-fit: contain;
                             }
-                            // Highlight-Momente im Clip
-                            for m in root.clip-marks: Rectangle {
-                                x: 10px + m * (parent.width - 20px) - 1px;
-                                y: 2px;
-                                width: 2px;
-                                height: 6px;
-                                border-radius: 1px;
-                                background: Theme.text-2;
+                            if !root.has-event: Text {
+                                text: "Wähle ein Highlight";
+                                font-size: 13px;
+                                color: #85858b;
+                            }
+                            TouchArea {
+                                clicked => { root.toggle-play(); keys.focus(); }
                             }
                         }
-                        Text {
-                            width: 104px;
-                            text: root.clock(root.position) + " / " + root.clock(root.duration);
-                            font-size: 12px;
-                            font-family: Theme.mono;
-                            color: Theme.text-2;
-                            vertical-alignment: center;
-                            horizontal-alignment: center;
-                        }
-                        Rectangle { width: 8px; }
-                        IconButton {
-                            icon: root.current.favorite ? @image-url("icons/star-filled.svg") : @image-url("icons/star.svg");
-                            label: root.current.favorite ? "Aus Favoriten entfernen" : "Favorit, wird nie automatisch gelöscht (F)";
-                            enabled: root.has-event;
-                            clicked => { root.toggle-favorite(root.current.path); }
-                        }
-                        IconButton { icon: @image-url("icons/copy.svg"); label: "Kopieren, für Discord (Strg+C)"; enabled: root.has-event; clicked => { root.copy(root.current.path); } }
-                        IconButton { icon: @image-url("icons/folder.svg"); label: "Im Ordner zeigen"; enabled: root.has-event; clicked => { root.reveal(root.current.path); } }
-                        IconButton { icon: @image-url("icons/trash.svg"); label: "In den Papierkorb"; enabled: root.has-event; clicked => { root.remove(root.current.path); } }
-                    }
 
-                    // Spielverlauf
-                    VerticalLayout {
-                        vertical-stretch: 0;
-                        spacing: 4px;
-                        Text {
-                            text: "Spielverlauf";
-                            font-size: 13px;
-                            font-weight: 500;
-                            color: Theme.text-2;
+                        // Steuerung
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 4px;
+                            IconButton { icon: @image-url("icons/chevron-left.svg"); label: "Vorheriges Highlight (←)"; enabled: root.selected-event > 0; clicked => { root.step(-1); } }
+                            IconButton {
+                                icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                                label: root.playing ? "Pause (Leertaste)" : "Abspielen (Leertaste)";
+                                enabled: root.has-event;
+                                clicked => { root.toggle-play(); }
+                            }
+                            IconButton { icon: @image-url("icons/chevron-right.svg"); label: "Nächstes Highlight (→)"; enabled: root.selected-event < root.events.length - 1; clicked => { root.step(1); } }
+                            Rectangle { width: 8px; }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                Slider {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    minimum: 0;
+                                    maximum: max(root.duration, 0.1);
+                                    value <=> root.position;
+                                    enabled: root.has-event;
+                                    released(v) => { root.seek(v); keys.focus(); }
+                                }
+                                // Highlight-Momente im Clip
+                                for m in root.clip-marks: Rectangle {
+                                    x: 10px + m * (parent.width - 20px) - 1px;
+                                    y: 2px;
+                                    width: 2px;
+                                    height: 6px;
+                                    border-radius: 1px;
+                                    background: Theme.text-2;
+                                }
+                            }
+                            Text {
+                                width: 104px;
+                                text: root.clock(root.position) + " / " + root.clock(root.duration);
+                                font-size: 12px;
+                                font-family: Theme.mono;
+                                color: Theme.text-2;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
+                            Rectangle { width: 8px; }
+                            IconButton {
+                                icon: root.current.favorite ? @image-url("icons/star-filled.svg") : @image-url("icons/star.svg");
+                                label: root.current.favorite ? "Aus Favoriten entfernen" : "Favorit, wird nie automatisch gelöscht (F)";
+                                enabled: root.has-event;
+                                clicked => { root.toggle-favorite(root.current.path); }
+                            }
+                            IconButton { icon: @image-url("icons/copy.svg"); label: "Kopieren, für Discord (Strg+C)"; enabled: root.has-event; clicked => { root.copy(root.current.path); } }
+                            IconButton { icon: @image-url("icons/folder.svg"); label: "Im Ordner zeigen"; enabled: root.has-event; clicked => { root.reveal(root.current.path); } }
+                            IconButton { icon: @image-url("icons/trash.svg"); label: "In den Papierkorb"; enabled: root.has-event; clicked => { root.remove(root.current.path); } }
                         }
-                        Timeline {
-                            events: root.events;
-                            selected: root.selected-event;
-                            length: root.game-length;
-                            picked(i) => { root.select-event(i); keys.focus(); }
+
+                        // Spielverlauf
+                        VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 4px;
+                            Text {
+                                text: "Spielverlauf";
+                                font-size: 13px;
+                                font-weight: 500;
+                                color: Theme.text-2;
+                            }
+                            Timeline {
+                                events: root.events;
+                                selected: root.selected-event;
+                                length: root.game-length;
+                                entering: root.entering;
+                                picked(i) => { root.select-event(i); keys.focus(); }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Einstellungen als Dialog über dem Fenster
-        if root.settings-open: Rectangle {
-            background: #000000a0;
+        // Einstellungen als Dialog über dem Fenster: blendet ein und hebt sich leicht an
+        Rectangle {
+            visible: self.opacity > 0;
+            opacity: root.settings-open ? 1 : 0;
+            animate opacity { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            background: Theme.scrim;
             TouchArea { clicked => { root.settings-open = false; } } // Klick daneben schließt
             Rectangle {
                 width: 420px;
                 height: dialog.preferred-height;
+                y: (parent.height - self.height) / 2 + (root.settings-open ? 0px : 12px);
+                animate y { duration: Theme.enter; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 border-radius: 16px;
                 background: Theme.card;
                 border-width: 1px;
@@ -705,6 +877,28 @@ export component AppWindow inherits Window {
                         font-weight: 500;
                         color: Theme.text;
                     }
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Darstellung";
+                            font-size: 14px;
+                            font-weight: 500;
+                            color: Theme.text;
+                        }
+                        Rectangle {
+                            height: 36px;
+                            border-radius: 10px;
+                            background: Theme.raised;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Segment { text: "Wie Windows"; selected: root.theme-mode == 0; clicked => { root.theme-mode = 0; } }
+                                Segment { text: "Hell"; selected: root.theme-mode == 1; clicked => { root.theme-mode = 1; } }
+                                Segment { text: "Dunkel"; selected: root.theme-mode == 2; clicked => { root.theme-mode = 2; } }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.hairline; }
                     VerticalLayout {
                         spacing: 8px;
                         HorizontalLayout {
@@ -781,7 +975,7 @@ export component AppWindow inherits Window {
                         alignment: end;
                         spacing: 8px;
                         TextButton { text: "Abbrechen"; clicked => { root.settings-open = false; } }
-                        TextButton { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb, root.check-updates); } }
+                        TextButton { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb, root.check-updates, root.theme-mode); } }
                     }
                 }
             }
@@ -802,7 +996,7 @@ export component AppWindow inherits Window {
 export component Tray inherits SystemTrayIcon {
     in property <bool> recording;
     icon: recording ? @image-url("logo-recording.png") : @image-url("logo.png");
-    tooltip: recording ? "Clipr · Aufnahme läuft" : "Clipr · wartet auf ein Spiel";
+    tooltip: recording ? "Clipr: Aufnahme läuft" : "Clipr: wartet auf ein Spiel";
 
     callback show-window();
     callback quit();

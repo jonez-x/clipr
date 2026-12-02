@@ -579,15 +579,23 @@ fn keep_selection(old_id: Option<&str>, old_index: i32, games: &[GameLog]) -> i3
         .clamp(0, games.len().saturating_sub(1) as i32)
 }
 
+/// Überschrift eines Spiels: der Champion. Das Ergebnis steht getrennt daneben.
 fn game_title(g: &GameLog) -> String {
-    match (g.id.is_empty(), g.champion.is_empty(), g.result.is_empty()) {
+    match () {
         _ if g.id == FAVORITES => "Favoriten".into(),
-        (true, ..) => "Einzelne Clips".into(),
-        (_, true, true) => "League-Spiel".into(),
-        (_, true, false) => g.result.clone(),
-        (_, false, true) => g.champion.clone(),
-        _ => format!("{} · {}", g.champion, g.result),
+        _ if g.id.is_empty() => "Einzelne Clips".into(),
+        _ if g.champion.is_empty() => "League-Spiel".into(),
+        _ => g.champion.clone(),
     }
+}
+
+/// Startzeit eines Spiels, z. B. `21:03`; leer ohne Spielprotokoll.
+fn game_time(g: &GameLog) -> String {
+    describe(&format!("{}_x", g.id))
+        .1
+        .split_once(" · ")
+        .map(|(_, t)| t.to_string())
+        .unwrap_or_default()
 }
 
 fn game_meta_count(g: &GameLog) -> String {
@@ -597,17 +605,23 @@ fn game_meta_count(g: &GameLog) -> String {
     }
 }
 
-fn game_meta(g: &GameLog) -> String {
+/// Fakten im Spielkopf, in der UI mit Abstand nebeneinander statt mit Punkten getrennt.
+/// Das Datum fehlt bewusst: es steht schon als Überschrift in der Seitenleiste.
+fn game_facts(g: &GameLog) -> Vec<String> {
     let count = game_meta_count(g);
     if g.id.is_empty() || g.id == FAVORITES {
-        return count;
+        return vec![count];
     }
-    // Das Datum steht schon als Überschrift in der Seitenleiste, hier nur Uhrzeit und Spieldauer.
-    let (_, when) = describe(&format!("{}_x", g.id));
-    let time = when.split_once(" · ").map_or(when.as_str(), |(_, t)| t);
-    format!("{time} · {} Spielzeit · {count}", clock(g.length))
+    [
+        g.result.clone(),
+        game_time(g),
+        format!("{} Spielzeit", clock(g.length)),
+        count,
+    ]
+    .into_iter()
+    .filter(|f| !f.is_empty())
+    .collect()
 }
-
 /// Rückt Punkte auf der Zeitleiste auseinander, die sich sonst überdecken (Kill und Doublekill
 /// im Abstand von Sekunden). positions ist aufsteigend, 0…1; gap ist der Mindestabstand.
 /// Reicht der Platz nicht für alle, werden sie gleichmäßig verteilt.
@@ -707,6 +721,7 @@ fn save_favorites(clips: &Path, favorites: &HashSet<String>) {
 struct Settings {
     storage_limit_gb: f64, // 0 = kein Limit
     check_updates: bool,
+    theme: i32, // 0 wie Windows, 1 hell, 2 dunkel
 }
 
 impl Default for Settings {
@@ -714,8 +729,38 @@ impl Default for Settings {
         Settings {
             storage_limit_gb: 0.0,
             check_updates: true,
+            theme: 0,
         }
     }
+}
+
+/// Dunkel oder hell: die eigene Wahl, sonst die Einstellung „App-Modus“ von Windows.
+fn use_dark(settings: &Settings) -> bool {
+    match settings.theme {
+        1 => false,
+        2 => true,
+        _ => windows_prefers_dark(),
+    }
+}
+
+fn windows_prefers_dark() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let mut light: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let found = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut light as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    // Ohne den Eintrag (ältere Windows-Versionen) dunkel: Clipr läuft meist neben einem Spiel.
+    found.is_err() || light == 0
 }
 
 fn settings_path() -> PathBuf {
@@ -1135,14 +1180,20 @@ impl App {
                     String::new()
                 };
                 previous = day;
-                let time = describe(&format!("{}_x", g.id)).1;
+                // Highlights als Mini-Icons statt als Text; was nicht passt, wird zu „+n“
+                const SHOWN: usize = 7;
+                let kinds: Vec<i32> = g
+                    .events
+                    .iter()
+                    .take(SHOWN)
+                    .map(|e| event_kind(&e.label))
+                    .collect();
                 GameItem {
                     title: game_title(g).into(),
-                    meta: match time.split_once(" · ") {
-                        Some((_, clock_time)) => format!("{clock_time} · {}", game_meta_count(g)),
-                        None => game_meta_count(g),
-                    }
-                    .into(),
+                    result: g.result.clone().into(),
+                    time: game_time(g).into(),
+                    kinds: Rc::new(slint::VecModel::from(kinds)).into(),
+                    more: g.events.len().saturating_sub(SHOWN) as i32,
                     header: header.into(),
                     favorites: g.id == FAVORITES,
                 }
@@ -1169,7 +1220,15 @@ impl App {
         };
         w.set_selected_game(index);
         w.set_game_title(game_title(game).into());
-        w.set_game_meta(game_meta(game).into());
+        w.set_game_facts(
+            Rc::new(slint::VecModel::from(
+                game_facts(game)
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<slint::SharedString>>(),
+            ))
+            .into(),
+        );
         w.set_game_deletable(!game.id.is_empty() && game.id != FAVORITES);
         let favorites = load_favorites(&self.clips);
         // Ohne Spielprotokoll gibt es keine Spielzeit: dann die Clips gleichmäßig auf der Leiste verteilen.
@@ -1398,15 +1457,18 @@ impl App {
         let used: u64 = clip_sizes(&self.clips).iter().map(|c| c.1).sum();
         w.set_storage_used(format!("Belegt: {}", gigabytes(used)).into());
         w.set_check_updates(s.check_updates);
+        w.set_theme_mode(s.theme);
         w.set_settings_open(true);
     }
 
-    fn apply_settings(self: &Rc<Self>, enabled: bool, gb: i32, check_updates: bool) {
+    fn apply_settings(self: &Rc<Self>, enabled: bool, gb: i32, check_updates: bool, theme: i32) {
         let w = self.window();
         save_settings(&Settings {
             storage_limit_gb: if enabled { gb.max(1) as f64 } else { 0.0 },
             check_updates,
+            theme,
         });
+        w.set_dark(use_dark(&load_settings()));
         self.stop(); // ein laufender Clip ließe sich nicht löschen
         let deleted = enforce_limit(&self.clips);
         w.set_settings_open(false);
@@ -1517,6 +1579,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let window = AppWindow::new()?;
     window.set_app_version(update::CURRENT.into());
+    window.set_dark(use_dark(&load_settings()));
     let tray = Tray::new()?;
     let app = Rc::new(App {
         window: window.as_weak(),
@@ -1584,6 +1647,7 @@ fn main() -> Result<(), slint::PlatformError> {
     tray.on_show_window(move || {
         if let Some(w) = weak.upgrade() {
             a.reload(); // Clips können inzwischen im Explorer gelöscht oder hinzugefügt worden sein
+            w.set_dark(use_dark(&load_settings())); // Windows-Modus kann sich geändert haben
             let _ = w.show();
             round_corners(&w);
         }
@@ -1624,6 +1688,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 Update::Saved(label) => {
                     w.invoke_reload();
+                    w.set_clip_saved(w.get_clip_saved() + 1); // Ring am Aufnahme-Punkt
                     show_notice(&w, &format!("{label} gespeichert"));
                 }
                 Update::Error(msg) => w.set_status(msg.into()),
@@ -1679,7 +1744,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let a = app.clone();
     window.on_open_settings(move || a.open_settings());
     let a = app.clone();
-    window.on_apply_settings(move |enabled, gb, updates| a.apply_settings(enabled, gb, updates));
+    window.on_apply_settings(move |enabled, gb, updates, theme| {
+        a.apply_settings(enabled, gb, updates, theme)
+    });
     // Nach Maximieren oder Größerziehen: kurz warten, bis die Größe steht, dann an gleicher Stelle neu dekodieren.
     let weak_app = Rc::downgrade(&app);
     window.on_screen_resized(move || {
@@ -2077,16 +2144,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(game_title(&g), "League-Spiel");
+        assert_eq!(
+            game_facts(&g),
+            ["21:03", "32:10 Spielzeit", "0 Highlights"],
+            "ohne Ergebnis kein leerer Eintrag"
+        );
         g.champion = "Ahri".into();
         g.result = "Sieg".into();
-        assert_eq!(game_title(&g), "Ahri · Sieg");
+        assert_eq!(game_title(&g), "Ahri", "Ergebnis steht getrennt daneben");
         g.events.push(LoggedEvent {
             game_time: 1.0,
             label: "Kill".into(),
             clip: "a.mp4".into(),
             offset: 15.0,
         });
-        assert_eq!(game_meta(&g), "21:03 · 32:10 Spielzeit · 1 Highlight");
+        assert_eq!(
+            game_facts(&g),
+            ["Sieg", "21:03", "32:10 Spielzeit", "1 Highlight"]
+        );
+        assert_eq!(game_time(&g), "21:03");
     }
 
     #[test]

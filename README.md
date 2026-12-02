@@ -21,6 +21,7 @@ Clipr sits in your system tray and keeps the last 60 seconds of your game in a r
 - **Automatic highlights:** kills, double to penta kills, aces, Dragon/Baron/Herald and victories, detected through Riot's official Live Client Data API
 - **Light on resources:** around 30 MB of RAM, the GPU does the encoding (NVENC), and saving a clip is a lossless remux that takes under a second
 - **Match timeline:** every game gets a timeline with an icon per highlight, plus a built-in player
+- **Light and dark mode:** follows Windows, or pick one in the settings
 - **Only the game:** Clipr records just the League window, not Discord or your browser next to it
 - **Favorites and storage limit:** star the clips you want to keep, and let Clipr delete the oldest ones once a size limit is reached
 - **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V
