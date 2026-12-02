@@ -602,8 +602,31 @@ fn game_meta(g: &GameLog) -> String {
     if g.id.is_empty() || g.id == FAVORITES {
         return count;
     }
+    // Das Datum steht schon als Überschrift in der Seitenleiste, hier nur Uhrzeit und Spieldauer.
     let (_, when) = describe(&format!("{}_x", g.id));
-    format!("{when} · {} · {count}", clock(g.length))
+    let time = when.split_once(" · ").map_or(when.as_str(), |(_, t)| t);
+    format!("{time} · {} Spielzeit · {count}", clock(g.length))
+}
+
+/// Rückt Punkte auf der Zeitleiste auseinander, die sich sonst überdecken (Kill und Doublekill
+/// im Abstand von Sekunden). positions ist aufsteigend, 0…1; gap ist der Mindestabstand.
+/// Reicht der Platz nicht für alle, werden sie gleichmäßig verteilt.
+fn spread(mut positions: Vec<f64>, gap: f64) -> Vec<f64> {
+    let n = positions.len();
+    if n < 2 {
+        return positions;
+    }
+    if gap * (n - 1) as f64 > 1.0 {
+        return (0..n).map(|i| i as f64 / (n - 1) as f64).collect();
+    }
+    for i in 1..n {
+        positions[i] = positions[i].max(positions[i - 1] + gap); // nach rechts schieben
+    }
+    positions[n - 1] = positions[n - 1].min(1.0);
+    for i in (0..n - 1).rev() {
+        positions[i] = positions[i].min(positions[i + 1] - gap); // am rechten Rand zurückschieben
+    }
+    positions
 }
 
 /// Icon-Nummer für die UI (siehe `Icons.event` in app.slint).
@@ -647,7 +670,7 @@ fn local_date(t: SystemTime) -> String {
 fn day_label(id: &str, today: &str, yesterday: &str) -> String {
     match id.get(..10) {
         _ if id == FAVORITES => String::new(),
-        None => "Älter".into(),
+        None => "Ohne Spielprotokoll".into(),
         Some(d) if d == today => "Heute".into(),
         Some(d) if d == yesterday => "Gestern".into(),
         Some(d) => format!("{}.{}.{}", &d[8..10], &d[5..7], &d[..4]),
@@ -1160,6 +1183,15 @@ impl App {
             .into(),
         );
         let n = game.events.len() as f64;
+        let positions: Vec<f64> = (0..game.events.len())
+            .map(|i| match timed {
+                true => (game.events[i].game_time / game.length).clamp(0.0, 1.0),
+                false => (i as f64 + 0.5) / n,
+            })
+            .collect();
+        // Die Leiste ist so breit wie der Player; ein Punkt ist 28 px breit, plus 2 px Luft.
+        let track = (w.get_screen_width() as f64 - 28.0).max(100.0);
+        let positions = spread(positions, 30.0 / track);
         let events: Vec<EventItem> = game
             .events
             .iter()
@@ -1176,11 +1208,7 @@ impl App {
                 favorite: favorites.contains(&e.clip),
                 path: self.clips.join(&e.clip).to_string_lossy().as_ref().into(),
                 offset: e.offset as f32,
-                pos: if timed {
-                    (e.game_time / game.length).clamp(0.0, 1.0)
-                } else {
-                    (i as f64 + 0.5) / n
-                } as f32,
+                pos: positions[i] as f32,
             })
             .collect();
         let count = events.len() as i32;
@@ -1664,6 +1692,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(a) = weak_app.upgrade() else { return };
                 if a.state.borrow().clip.is_some() {
                     let w = a.window();
+                    a.select_game(w.get_selected_game(), false); // Zeitleisten-Abstände für die neue Breite
                     a.play_from(w.get_position() as f64, w.get_playing());
                 }
             },
@@ -1876,7 +1905,10 @@ mod tests {
             day_label("2026-11-27_21-03-10", "2026-11-30", "2026-11-29"),
             "27.11.2026"
         );
-        assert_eq!(day_label("", "2026-11-30", "2026-11-29"), "Älter");
+        assert_eq!(
+            day_label("", "2026-11-30", "2026-11-29"),
+            "Ohne Spielprotokoll"
+        );
         assert_eq!(day_label(FAVORITES, "2026-11-30", "2026-11-29"), "");
         assert_eq!(
             local_date(SystemTime::UNIX_EPOCH + Duration::from_secs(1_764_500_000)).len(),
@@ -1964,6 +1996,24 @@ mod tests {
     }
 
     #[test]
+    fn spreads_overlapping_timeline_markers() {
+        let close = |v: Vec<f64>, want: &[f64]| {
+            assert!(
+                v.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
+                "{v:?} != {want:?}"
+            );
+        };
+        // Kill und Doublekill 3 s auseinander: der zweite rückt auf Mindestabstand
+        close(spread(vec![0.30, 0.31, 0.80], 0.05), &[0.30, 0.35, 0.80]);
+        // ganz rechts kein Platz: zurückschieben statt über den Rand
+        close(spread(vec![0.5, 0.99, 1.0], 0.05), &[0.5, 0.95, 1.0]);
+        // weit genug auseinander: unverändert
+        close(spread(vec![0.1, 0.5, 0.9], 0.05), &[0.1, 0.5, 0.9]);
+        // zu viele für die Breite: gleichmäßig verteilt
+        close(spread(vec![0.5; 5], 0.3), &[0.0, 0.25, 0.5, 0.75, 1.0]);
+    }
+
+    #[test]
     fn crops_game_window_to_its_monitor() {
         let monitor = (2560, 0, 5120, 1440); // zweiter Monitor rechts
         // Fenster im Fenstermodus: Innenbereich relativ zum Monitor, ungerade Breite wird gerade
@@ -2036,7 +2086,7 @@ mod tests {
             clip: "a.mp4".into(),
             offset: 15.0,
         });
-        assert_eq!(game_meta(&g), "27.11.2026 · 21:03 · 32:10 · 1 Highlight");
+        assert_eq!(game_meta(&g), "21:03 · 32:10 Spielzeit · 1 Highlight");
     }
 
     #[test]

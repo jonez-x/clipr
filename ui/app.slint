@@ -1,4 +1,4 @@
-import { Slider, ListView, Switch, SpinBox, Button } from "std-widgets.slint";
+import { Slider, ListView, Switch, SpinBox } from "std-widgets.slint";
 // IBM Plex (SIL OFL, siehe fonts/OFL.txt) wird eingebettet: gleiches Schriftbild auf jedem PC.
 import "fonts/IBMPlexSans-Regular.ttf";
 import "fonts/IBMPlexSans-Medium.ttf";
@@ -61,6 +61,59 @@ component RecDot inherits Rectangle {
     animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 }
 
+// Heller Rahmen um das per Tastatur fokussierte Element (nur bei Tab, nicht beim Klicken).
+component FocusRing inherits Rectangle {
+    in property <length> radius;
+    x: -3px;
+    y: -3px;
+    border-radius: radius + 3px;
+    border-width: 2px;
+    border-color: Theme.text;
+}
+
+// Text-Knopf im Clipr-Stil: hell für die Hauptaktion, dezent für alles andere.
+component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 32px;
+    width: label.preferred-width + 32px;
+    border-radius: 8px;
+    background: !enabled ? Theme.raised
+        : primary ? (touch.pressed ? #c4c4c8 : touch.has-hover ? #ffffff : Theme.text)
+        : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.raised : Theme.card;
+    border-width: primary && enabled ? 0 : 1px;
+    border-color: Theme.hairline;
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+
+    label := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: 500;
+        color: !root.enabled ? Theme.text-2 : root.primary ? Theme.page : Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
+}
+
 component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> label; // Tooltip und Screenreader
@@ -93,6 +146,15 @@ component IconButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
     if label != "": Tooltip { text: @markdown("\{root.label}"); }
 }
 
@@ -113,6 +175,14 @@ component GameRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: FocusRing { width: root.width + 6px; height: root.height + 6px; radius: root.border-radius; }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -200,7 +270,15 @@ component Timeline inherits VerticalLayout {
                 mouse-cursor: pointer;
                 clicked => { root.picked(i); }
             }
-            if active || hit.has-hover: Text {
+            fs := FocusScope {
+                focus-on-click: false;
+                key-pressed(e) => {
+                    if e.text == Key.Return || e.text == " " { root.picked(i); return accept; }
+                    reject
+                }
+            }
+            if fs.has-focus: FocusRing { width: 34px; height: 34px; radius: 8px; }
+            if active || hit.has-hover || fs.has-focus: Text {
                 y: -18px;
                 x: (parent.width - self.width) / 2;
                 text: e.time == "" ? e.label : e.label + " · " + e.time;
@@ -317,6 +395,7 @@ export component AppWindow inherits Window {
     init => { keys.focus(); }
 
     keys := FocusScope {
+        focus-on-tab-navigation: false; // unsichtbar, Tab soll nur sichtbare Bedienelemente anspringen
         key-pressed(e) => {
             if e.text == " " { root.toggle-play(); return accept; }
             if e.text == Key.LeftArrow { root.step(-1); return accept; }
@@ -337,7 +416,7 @@ export component AppWindow inherits Window {
             // Titelleiste
             HorizontalLayout {
                 height: 48px;
-                padding-left: 20px;
+                padding-left: 24px;
                 padding-right: 8px;
                 spacing: 8px;
 
@@ -399,26 +478,12 @@ export component AppWindow inherits Window {
                         spacing: 4px;
                         if root.update-version != "": VerticalLayout {
                             alignment: center;
-                            update := Rectangle {
+                            TextButton {
                                 height: 28px;
-                                width: update-label.preferred-width + 24px;
-                                border-radius: 8px;
-                                background: root.updating ? Theme.raised : update-touch.has-hover ? Theme.text : #d4d4d8;
-                                animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                                accessible-role: button;
-                                accessible-label: update-label.text;
-                                accessible-action-default => { if !root.updating { root.install-update(); } }
-                                update-label := Text {
-                                    text: root.updating ? "Wird aktualisiert …" : "Update auf " + root.update-version;
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    color: root.updating ? Theme.text-2 : Theme.page;
-                                }
-                                update-touch := TouchArea {
-                                    enabled: !root.updating;
-                                    mouse-cursor: pointer;
-                                    clicked => { root.install-update(); }
-                                }
+                                primary: true;
+                                enabled: !root.updating;
+                                text: root.updating ? "Wird aktualisiert …" : "Update auf " + root.update-version;
+                                clicked => { root.install-update(); }
                                 if !root.updating: Tooltip {
                                     text: @markdown("\{root.recording ? "Beendet die laufende Aufnahme. " : ""}Lädt den Installer, prüft ihn und startet Clipr neu");
                                 }
@@ -715,8 +780,8 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
-                        Button { text: "Abbrechen"; clicked => { root.settings-open = false; } }
-                        Button { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb, root.check-updates); } }
+                        TextButton { text: "Abbrechen"; clicked => { root.settings-open = false; } }
+                        TextButton { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(root.limit-enabled, root.limit-gb, root.check-updates); } }
                     }
                 }
             }
