@@ -2032,12 +2032,14 @@ fn hwnd(window: &AppWindow) -> Option<windows::Win32::Foundation::HWND> {
 
 /// Übergibt einen Mausdruck an Windows, als wäre er auf Titelleiste oder Rahmen gefallen.
 fn native_frame_drag(window: &AppWindow, hit_test: usize) {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCLBUTTONDOWN};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SendMessageW, WM_NCLBUTTONDOWN};
     let Some(hwnd) = hwnd(window) else { return };
     unsafe {
         let _ = ReleaseCapture();
+        // Kehrt erst zurück, wenn Windows' Verschiebe-/Größen-Schleife vorbei ist.
         SendMessageW(
             hwnd,
             WM_NCLBUTTONDOWN,
@@ -2045,6 +2047,27 @@ fn native_frame_drag(window: &AppWindow, hit_test: usize) {
             Some(LPARAM(0)),
         );
     }
+    // Die Schleife schluckt das Loslassen der Maustaste. Ohne Nachreichen hält Slint die Taste für gedrückt:
+    // Titelleiste bzw. Rand behalten den Zeiger, und Knöpfe reagieren nicht mehr. Nachgereicht wird nach
+    // diesem Event, weil wir gerade mitten in Slints Event-Verarbeitung stecken.
+    let weak = window.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(w) = weak.upgrade() else { return };
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(hwnd, &mut p);
+        }
+        let scale = w.window().scale_factor();
+        let position = slint::LogicalPosition::new(p.x as f32 / scale, p.y as f32 / scale);
+        w.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                position,
+                button: slint::platform::PointerEventButton::Left,
+            });
+        w.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    });
 }
 
 /// Nur eine Instanz darf aufnehmen, sonst schreiben zwei FFmpeg in denselben Puffer.
