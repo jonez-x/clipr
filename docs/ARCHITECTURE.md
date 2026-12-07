@@ -59,6 +59,14 @@ Warmup does not count. While you are dead CS2 reports the player you spectate; C
 
 Each match gets a `game.json` in its folder next to its clips. It holds the champion, the result, the game length and every highlight with its game time, clip file and offset within the clip. The timeline in the UI is built from these files. Clips without a game log, for example from 0.1.0, appear under *Einzelne Clips*.
 
+## Error log
+
+`log::line` writes a timestamped line to `%APPDATA%\Clipr\clipr.log` (rotated to `clipr.old.log` at 2 MB) and, while a game is recorded, to that game's buffer, which is saved as `log.txt` next to `game.json`. It records the recording settings, every FFmpeg stderr line, each highlight (and whether it was clipped), saved and failed clips, and the end of the game. If FFmpeg exits during a game, Clipr logs the exit status and starts it again.
+
+## Sharing to Discord
+
+Copying a clip larger than 20 MB re-encodes it into `%TEMP%\clipr-discord` first. The video bitrate is what fits into 97 % of 20 MB next to 128 kbit/s AAC; the height follows from it (1440p from 6 Mbit/s, 1080p from 3.5, 720p from 1.8, otherwise 540p at 30 fps), never larger than the original. Decoding is in software or `-hwaccel auto`, encoding on the same GPU encoder as recording (NVENC preset p5 with quarter-resolution multipass). If the file still ends up too large, it is encoded again with 15 % less bitrate.
+
 ## Favorites and storage limit
 
 Favorites are a list of clip paths, relative to the clip folder, in `Videos\Clipr\favorites.json`. The storage limit lives in `%APPDATA%\Clipr\settings.json`. After every saved clip, at startup and when the limit changes, Clipr adds up the size of all clips and permanently deletes the oldest ones until everything fits. Favorites and the newest clip are never deleted. Deleting a game by hand moves its clips to the recycle bin instead.

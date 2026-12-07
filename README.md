@@ -25,7 +25,9 @@ Clipr sits in your system tray and keeps the last 90 seconds of your game in a r
 - **Light and dark mode:** follows Windows, or pick one in the settings
 - **Only the game:** Clipr records just the game window, not Discord or your browser next to it
 - **Favorites and storage limit:** star the clips you want to keep, and let Clipr delete the oldest ones once a size limit is reached
-- **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V
+- **One-click sharing:** copy a clip as a file and paste it into Discord with Ctrl+V. Clips over 20 MB are shrunk automatically so they fit without Nitro
+- **Favorites gallery:** star the best clips and browse them as a grid of previews
+- **Error log per game:** if something goes wrong, copy the log from the app and attach it to an issue
 - **Anti-cheat friendly:** Clipr never injects into or reads from the game process. It captures the screen through the Windows Desktop Duplication API.
 - **Local only:** clips stay in `Videos\Clipr`. No telemetry, no uploads. The only request to the internet is an optional daily update check against GitHub ([privacy policy](PRIVACY.md)).
 - **One-click updates:** when a new version is out, an *Update* button appears in the title bar

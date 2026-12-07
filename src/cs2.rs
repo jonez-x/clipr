@@ -80,11 +80,22 @@ pub fn init() {
     for dir in config_dirs() {
         let path = dir.join(CONFIG_NAME);
         if !path.exists() {
-            let _ = std::fs::write(&path, config());
+            let ok = std::fs::write(&path, config()).is_ok();
+            crate::log::line(format!(
+                "CS2: {} {}",
+                if ok {
+                    "eingerichtet in"
+                } else {
+                    "kann nicht schreiben:"
+                },
+                path.display()
+            ));
         }
     }
     let Ok(listener) = TcpListener::bind(("127.0.0.1", PORT)) else {
-        eprintln!("CS2: Port {PORT} belegt, keine Counter-Strike-Highlights");
+        crate::log::line(format!(
+            "CS2: Port {PORT} belegt, keine Counter-Strike-Highlights"
+        ));
         return;
     };
     thread::spawn(move || {

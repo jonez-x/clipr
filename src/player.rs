@@ -59,6 +59,39 @@ pub fn probe(path: &Path) -> Option<ClipInfo> {
     })
 }
 
+/// Vorschaubild für die Galerie: ein Bild bei `at` Sekunden, 480 px breit.
+pub fn thumbnail(path: &Path, at: f64) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    const W: u32 = 480;
+    let out = crate::tool("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-hwaccel",
+            "auto",
+            "-ss",
+            &format!("{at:.3}"),
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={W}:-2:flags=lanczos"),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let h = (out.stdout.len() / (W as usize * 4)) as u32;
+    (h > 0).then(|| SharedPixelBuffer::clone_from_slice(&out.stdout[..(W * h * 4) as usize], W, h))
+}
+
 /// Bildgröße, die genau in die Player-Fläche passt (Seitenverhältnis bleibt, nie größer als das Original).
 /// Der Software-Renderer skaliert nur grob, darum dekodiert FFmpeg gleich in Anzeigegröße.
 pub fn view_size(info: &ClipInfo, box_w: u32, box_h: u32) -> (u32, u32) {
@@ -262,6 +295,16 @@ fn play_audio(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "braucht einen echten Clip"]
+    fn makes_thumbnail() {
+        let clip = std::env::var("CLIPR_TEST_CLIP").unwrap();
+        let img = super::thumbnail(std::path::Path::new(&clip), 5.0).unwrap();
+        assert_eq!(img.width(), 480);
+        assert!(img.height() > 100, "{}", img.height());
+        assert!(img.as_bytes().iter().any(|&b| b > 40), "nicht nur schwarz");
+    }
+
     #[test]
     fn reads_frame_rates() {
         assert_eq!(super::parse_rate("60/1"), 60.0);

@@ -9,6 +9,7 @@ Clipr runs entirely on your computer. It has no account, no telemetry, no analyt
 - **Favorites and settings:** `Videos\Clipr\favorites.json` and `%APPDATA%\Clipr\settings.json`
 
 - **Microphone:** only if you turn on *Mikrofon aufnehmen* in the settings, and only while a game is being recorded. It ends up in your clips and nowhere else.
+- **Error log:** Clipr keeps a log in `%APPDATA%\Clipr\clipr.log` and a `log.txt` in each game folder. It contains file paths (and so your Windows user name), game and recording details, never audio or video. It stays on your computer unless you copy it and send it yourself.
 
 Clipr never sends any of this anywhere. Sharing a clip only copies the file to your clipboard; where you paste it is up to you.
 

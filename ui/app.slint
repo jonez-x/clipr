@@ -1,4 +1,4 @@
-import { Slider, ListView, Switch, SpinBox, Palette, ScrollView, ComboBox } from "std-widgets.slint";
+import { Slider, ListView, Switch, SpinBox, Palette, ScrollView, ComboBox, TextEdit } from "std-widgets.slint";
 // IBM Plex (SIL OFL, siehe fonts/OFL.txt) wird eingebettet: gleiches Schriftbild auf jedem PC.
 import "fonts/IBMPlexSans-Regular.ttf";
 import "fonts/IBMPlexSans-Medium.ttf";
@@ -23,6 +23,12 @@ export struct EventItem {
     path: string,   // Clip-Datei
     offset: float,  // Sekunden ab Clip-Beginn
     pos: float,     // 0…1 auf der Spiel-Zeitleiste
+}
+
+export struct GalleryItem {
+    image: image,   // Vorschaubild, kommt nach und nach
+    label: string,  // Kill, Doublekill …
+    date: string,   // Aufnahmedatum und Uhrzeit
 }
 
 // Zwei neutrale Rampen. Dunkel ist fast schwarz, hell ein klares Grau mit weißen Flächen.
@@ -587,6 +593,18 @@ export component AppWindow inherits Window {
     in property <[string]> game-facts; // Ergebnis, Uhrzeit, Spielzeit, Anzahl: nebeneinander statt mit Punkten
     in property <string> game-length;
     in property <bool> game-deletable;
+    in property <bool> game-has-log; // log.txt liegt im Spielordner
+    in property <bool> is-favorites;  // die Favoriten-Liste ist gewählt
+    in property <[GalleryItem]> gallery;
+    in-out property <bool> gallery-open;
+    callback open-gallery-item(int);
+    // Fehlerprotokoll als Dialog
+    in-out property <bool> log-open;
+    in property <string> log-title;
+    in property <string> log-text;
+    callback show-game-log();
+    callback show-app-log();
+    callback copy-log();
     in property <[EventItem]> events;
     in-out property <int> selected-event: -1;
 
@@ -695,6 +713,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if e.text == Key.Escape && root.settings-open { root.settings-open = false; return accept; }
+            if e.text == Key.Escape && root.log-open { root.log-open = false; return accept; }
             reject
         }
 
@@ -886,6 +905,16 @@ export component AppWindow inherits Window {
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
+                            if root.is-favorites && !root.gallery-open: IconButton {
+                                icon: @image-url("icons/layout-grid.svg");
+                                label: "Alle Favoriten als Galerie";
+                                clicked => { root.gallery-open = true; }
+                            }
+                            if root.game-has-log: IconButton {
+                                icon: @image-url("icons/file-text.svg");
+                                label: "Protokoll dieses Spiels, für Fehlerberichte";
+                                clicked => { root.show-game-log(); }
+                            }
                             if root.game-deletable: IconButton {
                                 icon: @image-url("icons/trash.svg");
                                 label: "Spiel löschen (Favoriten bleiben)";
@@ -893,8 +922,62 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        // Favoriten als Galerie: Kacheln mit Vorschaubild, Klick spielt den Clip
+                        if root.gallery-open: ScrollView {
+                            vertical-stretch: 1;
+                            property <length> gap: 16px;
+                            property <int> cols: max(1, floor((self.visible-width + gap) / (240px + gap)));
+                            property <length> tile-w: (self.visible-width - (cols - 1) * gap) / cols;
+                            property <length> tile-h: tile-w * 9 / 16 + 44px;
+                            content-height: ceil(root.gallery.length / cols) * (tile-h + gap);
+                            for item[i] in root.gallery: Rectangle {
+                                x: mod(i, cols) * (tile-w + gap);
+                                y: floor(i / cols) * (tile-h + gap);
+                                width: tile-w;
+                                height: tile-h;
+                                Rectangle {
+                                    y: 0;
+                                    height: tile-w * 9 / 16;
+                                    border-radius: 10px;
+                                    clip: true;
+                                    background: tile-touch.has-hover ? Theme.pressed : Theme.raised;
+                                    Image {
+                                        source: item.image;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        image-fit: cover;
+                                    }
+                                    Rectangle {
+                                        border-radius: 10px;
+                                        border-width: tile-touch.has-hover ? 2px : 0px;
+                                        border-color: Theme.text-2;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    y: tile-w * 9 / 16 + 8px;
+                                    height: 32px;
+                                    spacing: 8px;
+                                    Image {
+                                        source: Icons.event(root.events[i].kind);
+                                        width: 16px;
+                                        height: 16px;
+                                        y: 2px;
+                                        colorize: Theme.text-2;
+                                    }
+                                    VerticalLayout {
+                                        Text { text: item.label; font-size: 13px; font-weight: 500; color: Theme.text; }
+                                        Text { text: item.date; font-size: 12px; color: Theme.muted; }
+                                    }
+                                }
+                                tile-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-gallery-item(i); keys.focus(); }
+                                }
+                            }
+                        }
+
                         // Player
-                        Rectangle {
+                        if !root.gallery-open: Rectangle {
                             vertical-stretch: 1;
                             min-height: 240px;
                             border-radius: 12px;
@@ -920,7 +1003,7 @@ export component AppWindow inherits Window {
                         }
 
                         // Steuerung
-                        HorizontalLayout {
+                        if !root.gallery-open: HorizontalLayout {
                             height: 32px;
                             spacing: 4px;
                             IconButton { icon: @image-url("icons/chevron-left.svg"); label: "Vorheriges Highlight (←)"; enabled: root.selected-event > 0; clicked => { root.step(-1); } }
@@ -992,7 +1075,7 @@ export component AppWindow inherits Window {
                         }
 
                         // Spielverlauf
-                        VerticalLayout {
+                        if !root.gallery-open: VerticalLayout {
                             vertical-stretch: 0;
                             spacing: 4px;
                             Text {
@@ -1271,6 +1354,18 @@ export component AppWindow inherits Window {
                                     }
                                     TextButton { text: "Jetzt suchen"; clicked => { root.check-update-now(); } }
                                 }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "Läuft etwas schief, schick mir das Protokoll.";
+                                        font-size: 13px;
+                                        color: Theme.text-2;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        wrap: word-wrap;
+                                    }
+                                    TextButton { text: "Protokoll"; clicked => { root.show-app-log(); } }
+                                }
                             }
                         }
                     }
@@ -1283,6 +1378,56 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         TextButton { text: "Abbrechen"; clicked => { root.settings-open = false; } }
                         TextButton { text: "Übernehmen"; primary: true; clicked => { root.apply-settings(); } }
+                    }
+                }
+            }
+        }
+
+        // Protokoll: lesen, markieren, mit einem Klick kopieren
+        if root.log-open: Rectangle {
+            background: Theme.scrim;
+            TouchArea { clicked => { root.log-open = false; } }
+            Rectangle {
+                width: min(760px, parent.width - 48px);
+                height: min(640px, parent.height - 48px);
+                border-radius: 16px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                clip: true;
+                TouchArea { }
+                VerticalLayout {
+                    HorizontalLayout {
+                        height: 64px;
+                        padding-left: 24px;
+                        Text {
+                            text: root.log-title;
+                            font-size: 18px;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.hairline; }
+                    HorizontalLayout {
+                        padding: 16px;
+                        vertical-stretch: 1;
+                        TextEdit {
+                            text: root.log-text == "" ? "Noch keine Einträge." : root.log-text;
+                            read-only: true;
+                            font-size: 12px;
+                            wrap: no-wrap;
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.hairline; }
+                    HorizontalLayout {
+                        padding: 16px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        alignment: end;
+                        spacing: 8px;
+                        TextButton { text: "Schließen"; clicked => { root.log-open = false; } }
+                        TextButton { text: "Kopieren"; primary: true; clicked => { root.copy-log(); } }
                     }
                 }
             }

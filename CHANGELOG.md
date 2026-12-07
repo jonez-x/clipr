@@ -4,6 +4,20 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
+### Added
+
+- Error log: every game folder gets a `log.txt` with what happened during the match (game detected, recording settings, FFmpeg messages, every highlight, saved or failed clips). The log icon in the game header shows it, *Kopieren* puts it on the clipboard. *Einstellungen → Protokoll* shows Clipr's whole log, also for games where no clip was saved
+- Favorites open as a gallery with a preview image per clip; a click plays it, the grid icon brings the gallery back
+- Copying a clip for Discord shrinks it to under 20 MB when it is larger, so it can be sent without Nitro. The graphics card re-encodes it with as much bitrate as fits (1080p60 for a typical 30-second clip); progress is shown while it runs
+
+### Fixed
+
+- *Im Ordner zeigen* opened some other folder instead of selecting the clip (since clips are stored in game folders)
+- If FFmpeg stopped during a game, nothing more was recorded for the rest of it. Clipr now restarts it
+- If FFmpeg could not start once, Clipr stopped watching for games until it was restarted
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
@@ -68,7 +82,8 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/jonez-x/clipr/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jonez-x/clipr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jonez-x/clipr/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jonez-x/clipr/releases/tag/v0.1.0

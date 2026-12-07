@@ -25,7 +25,9 @@ use std::time::{Duration, Instant, SystemTime};
 slint::include_modules!();
 
 mod cs2;
+mod discord;
 mod hotkey;
+mod log;
 mod player;
 mod update;
 
@@ -279,6 +281,37 @@ fn start_recorder(buffer: &Path, settings: &Settings) -> std::io::Result<Child> 
         Vendor::Intel => format!("{scale},hwmap=derive_device=qsv,format=qsv"),
         _ => scale,
     };
+    log::line(format!(
+        "Aufnahme startet: {} ({}), Bereich {}, {fps} fps, Höhe {}, Qualität {}, Ton {}{}",
+        vendor.name(),
+        if settings.encoder == 0 {
+            "automatisch"
+        } else {
+            "gewählt"
+        },
+        region
+            .as_ref()
+            .map_or("ganzer Hauptmonitor".into(), |r| format!(
+                "Monitor {} {}x{} bei {},{}",
+                r.output, r.w, r.h, r.x, r.y
+            )),
+        if height > 0 {
+            height.to_string()
+        } else {
+            "nativ".into()
+        },
+        settings.quality,
+        if settings.game_audio_only {
+            "nur Spiel"
+        } else {
+            "alles"
+        },
+        if settings.microphone {
+            " + Mikrofon"
+        } else {
+            ""
+        },
+    ));
     let mut child = ffmpeg()
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "lavfi", "-i", &grab])
@@ -298,13 +331,24 @@ fn start_recorder(buffer: &Path, settings: &Settings) -> std::io::Result<Child> 
         .arg(buffer.join("seg%02d.ts"))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
+    let stderr = child.stderr.take().expect("stderr ist piped");
+    thread::spawn(move || {
+        use std::io::BufRead;
+        for l in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+        {
+            log::line(format!("FFmpeg: {l}"));
+        }
+    });
     let stdin = child.stdin.take().expect("stdin ist piped");
     let game_only = settings.game_audio_only;
     let mic = settings.microphone.then(|| settings.mic_device.clone());
     thread::spawn(move || {
         if let Err(e) = pump_audio(stdin, game_only, mic) {
-            eprintln!("Audio gestoppt: {e}");
+            log::line(format!("Audio gestoppt: {e}"));
         }
     });
     Ok(child)
@@ -340,7 +384,7 @@ fn pump_audio(
     loop {
         match capture_output(&tx, start, &mut sent, game_only, mic.as_deref()) {
             Ok(()) => return Ok(()), // Schreib-Thread ist weg, FFmpeg wurde beendet
-            Err(e) => eprintln!("Audiogerät gewechselt oder weg, öffne neu: {e}"),
+            Err(e) => log::line(format!("Audiogerät gewechselt oder weg, öffne neu: {e}")),
         }
         // Headset eingesteckt, Gerät gewechselt oder getrennt: Stille liefern, bis ein Gerät da ist,
         // sonst laufen Ton und Bild auseinander. Danach das neue Standardgerät öffnen.
@@ -506,7 +550,7 @@ fn capture_microphone(id: &str, queue: std::sync::Weak<Mutex<VecDeque<f32>>>) {
     };
     while queue.strong_count() > 0 {
         if let Err(e) = run() {
-            eprintln!("Mikrofon: {e}");
+            log::line(format!("Mikrofon: {e}"));
             thread::sleep(Duration::from_secs(1));
         }
     }
@@ -561,10 +605,12 @@ fn save_clip(
         .arg(&list_file)
         .args(["-c", "copy", "-movflags", "+faststart"])
         .arg(&out)
-        .status()?;
-    if !status.success() {
+        .output()?;
+    if !status.status.success() {
         return Err(std::io::Error::other(format!(
-            "ffmpeg concat fehlgeschlagen ({status})"
+            "ffmpeg concat fehlgeschlagen ({}): {}",
+            status.status,
+            String::from_utf8_lossy(&status.stderr).trim()
         )));
     }
     Ok((out, clip_start))
@@ -621,7 +667,11 @@ fn write_log(clips: &Path, log: &GameLog) {
     if let Ok(json) = serde_json::to_vec_pretty(log) {
         let _ = write_atomic(&dir.join(GAME_LOG), &json);
     }
+    let _ = fs::write(dir.join(GAME_TEXT_LOG), log::game_text());
 }
+
+/// Fehlerprotokoll eines Spiels, neben game.json.
+const GAME_TEXT_LOG: &str = "log.txt";
 
 /// Alle Clips im Clip-Ordner und eine Ebene darunter (Spielordner), als relative Pfade mit `/`.
 fn all_clips(clips: &Path) -> Vec<(String, PathBuf)> {
@@ -1094,6 +1144,11 @@ fn default_clips_dir() -> PathBuf {
         .join("Clipr")
 }
 
+/// Clip-Datei zu einem Pfad aus dem Spielprotokoll (`Spielordner/Clip.mp4`), mit `\\` wie Windows es erwartet.
+fn clip_path(rel: &str) -> PathBuf {
+    clips_dir().join(rel.replace('/', "\\"))
+}
+
 /// Aktueller Clip-Ordner aus den Einstellungen (wird zur Laufzeit geändert, darum jedes Mal frisch).
 fn clips_dir() -> PathBuf {
     let custom = load_settings().clips_dir;
@@ -1310,28 +1365,41 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Legt die Datei so in die Zwischenablage wie „Kopieren“ im Explorer, damit Strg+V in Discord sie hochlädt.
 fn copy_file_to_clipboard(path: &Path) -> windows::core::Result<()> {
+    use windows::Win32::System::Ole::CF_HDROP;
+    use windows::Win32::UI::Shell::DROPFILES;
+    let header = std::mem::size_of::<DROPFILES>();
+    let mut bytes = vec![0u8; header];
+    bytes[..4].copy_from_slice(&(header as u32).to_le_bytes()); // pFiles
+    bytes[header - 4..].copy_from_slice(&1u32.to_le_bytes()); // fWide
+    bytes.extend(wide(path).iter().flat_map(|c| c.to_le_bytes()));
+    bytes.extend([0, 0]); // Liste endet mit einem zweiten Nullzeichen
+    set_clipboard(CF_HDROP.0 as u32, &bytes)
+}
+
+fn copy_text_to_clipboard(text: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let bytes: Vec<u8> = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    set_clipboard(CF_UNICODETEXT.0 as u32, &bytes)
+}
+
+fn set_clipboard(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GHND, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Ole::CF_HDROP;
-    use windows::Win32::UI::Shell::DROPFILES;
-
-    let name = wide(path);
-    let header = std::mem::size_of::<DROPFILES>();
     unsafe {
-        let mem: HGLOBAL = GlobalAlloc(GHND, header + name.len() * 2)?;
+        let mem: HGLOBAL = GlobalAlloc(GHND, bytes.len())?;
         let ptr = GlobalLock(mem) as *mut u8;
-        let drop = ptr as *mut DROPFILES;
-        (*drop).pFiles = header as u32;
-        (*drop).fWide = true.into();
-        std::ptr::copy_nonoverlapping(name.as_ptr() as *const u8, ptr.add(header), name.len() * 2);
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
         let _ = GlobalUnlock(mem);
 
         OpenClipboard(None)?;
-        let result =
-            EmptyClipboard().and_then(|_| SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(mem.0))));
+        let result = EmptyClipboard().and_then(|_| SetClipboardData(format, Some(HANDLE(mem.0))));
         let _ = CloseClipboard();
         if result.is_err() {
             let _ = GlobalFree(Some(mem)); // gehört nur bei Erfolg der Zwischenablage
@@ -1464,6 +1532,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
     let mut log: Option<GameLog> = None;
     let mut misses = 0u32; // Fehlversuche in Folge
     let mut clock: Option<(f64, SystemTime)> = None; // letzte Spielzeit und wann sie galt
+    let mut start_failed = false; // FFmpeg-Startfehler nur einmal melden, nicht jede Sekunde
     let save = |log: &mut Option<GameLog>, p: Pending| {
         let folder = log.as_mut().map_or(String::new(), |l| {
             if l.folder.is_empty() {
@@ -1475,6 +1544,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
         let _ = fs::create_dir_all(&dir);
         match save_clip(&buffer, &dir, p.start, &p.label) {
             Ok((path, clip_start)) => {
+                log::line(format!("Clip gespeichert: {}", path.display()));
                 if let Some(log) = log.as_mut() {
                     let file = path
                         .file_name()
@@ -1503,7 +1573,10 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                 enforce_limit(&clips_dir()); // neuer Clip kann das Speicherlimit überschreiten
                 notify(Update::Saved(p.label));
             }
-            Err(e) => notify(Update::Error(format!("Clip fehlgeschlagen: {e}"))),
+            Err(e) => {
+                log::line(format!("Clip fehlgeschlagen ({}): {e}", p.label));
+                notify(Update::Error(format!("Clip fehlgeschlagen: {e}")));
+            }
         }
     };
 
@@ -1521,24 +1594,50 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
         match (&league, &cs) {
             (Some(_), _) | (_, Some(_)) => {
                 misses = 0;
+                // FFmpeg kann mitten im Spiel aussteigen (Vollbildwechsel, Grafiktreiber): neu starten,
+                // sonst nimmt Clipr den Rest des Spiels nichts mehr auf.
+                if let Some(status) = recorder.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+                    log::line(format!("FFmpeg unerwartet beendet ({status}), starte neu"));
+                    recorder = None;
+                }
                 if recorder.is_none() {
+                    let new_game = log.is_none();
+                    if new_game && !start_failed {
+                        log::start_game();
+                        log::line(format!(
+                            "Spiel erkannt: {}",
+                            if league.is_some() {
+                                "League of Legends"
+                            } else {
+                                "Counter-Strike 2"
+                            }
+                        ));
+                    }
                     match start_recorder(&buffer, &load_settings()) {
                         Ok(child) => {
+                            start_failed = false;
                             recorder = Some(child);
-                            watcher = Watcher::default();
-                            cs_watcher = cs2::Watcher::default();
-                            started = Instant::now();
-                            log = Some(GameLog {
-                                id: local_timestamp(),
-                                ..Default::default()
-                            });
-                            notify(Update::Recording(true));
+                            if new_game {
+                                watcher = Watcher::default();
+                                cs_watcher = cs2::Watcher::default();
+                                started = Instant::now();
+                                log = Some(GameLog {
+                                    id: local_timestamp(),
+                                    ..Default::default()
+                                });
+                                notify(Update::Recording(true));
+                            }
                         }
                         Err(e) => {
-                            notify(Update::Error(format!(
-                                "FFmpeg startet nicht, ist es installiert? ({e})"
-                            )));
-                            return;
+                            if !std::mem::replace(&mut start_failed, true) {
+                                log::line(format!("FFmpeg startet nicht: {e}"));
+                                notify(Update::Error(format!(
+                                    "FFmpeg startet nicht, ist es installiert? ({e})"
+                                )));
+                            }
+                            if new_game {
+                                log::end_game();
+                            }
                         }
                     }
                 }
@@ -1585,8 +1684,10 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                 let settings = load_settings();
                 for (ago, label) in found {
                     if !settings.wants(&label) {
+                        log::line(format!("Highlight {label}: in den Einstellungen aus"));
                         continue;
                     }
+                    log::line(format!("Highlight {label} bei {}", crate::clock(time)));
                     let game_time = time - ago.as_secs_f64();
                     let at = SystemTime::now() - ago;
                     if let Some(done) = plan_highlight(
@@ -1610,15 +1711,18 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
             _ => {
                 clock = None;
                 if let Some(mut child) = recorder.take() {
+                    log::line("Spiel vorbei");
                     if let Some(p) = pending.take() {
                         save(&mut log, p);
                     }
                     let _ = child.kill();
                     let _ = child.wait();
                     // Endstand (Länge, Ergebnis) festhalten, aber nur für Spiele mit Highlights.
-                    if let Some(l) = log.take().filter(|l| !l.events.is_empty()) {
-                        write_log(&clips_dir(), &l);
+                    match log.take() {
+                        Some(l) if !l.events.is_empty() => write_log(&clips_dir(), &l),
+                        _ => log::line("Keine Clips in diesem Spiel"),
                     }
+                    log::end_game();
                     notify(Update::Recording(false));
                 }
             }
@@ -1631,6 +1735,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                             .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64());
                     let roll = load_settings().roll();
                     let label = "Clip".to_string();
+                    log::line("Clip-Taste gedrückt");
                     if let Some(done) =
                         plan_highlight(&mut pending, Instant::now(), at, game_time, label, roll)
                     {
@@ -1659,6 +1764,15 @@ fn show_notice(window: &AppWindow, text: &str) {
             w.set_notice("".into());
         }
     });
+}
+
+/// Schon dekodierte Vorschaubilder der Galerie, nach Clip-Pfad.
+static THUMBNAILS: Mutex<
+    std::collections::BTreeMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+> = Mutex::new(std::collections::BTreeMap::new());
+
+fn thumbnail_cache(clip: &str) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    THUMBNAILS.lock().unwrap().get(clip).cloned()
 }
 
 /// Zustand im UI-Thread: geladene Spiele und die laufende Wiedergabe.
@@ -1754,6 +1868,18 @@ impl App {
             .into(),
         );
         w.set_game_deletable(!game.id.is_empty() && game.id != FAVORITES);
+        w.set_game_has_log(
+            !game.folder.is_empty() && clips_dir().join(&game.folder).join(GAME_TEXT_LOG).exists(),
+        );
+        let favorites_list = game.id == FAVORITES;
+        // Galerie öffnen, sobald man zu den Favoriten wechselt (auch beim Start), nicht bei jedem Neueinlesen
+        if reset || favorites_list != w.get_is_favorites() {
+            w.set_gallery_open(favorites_list);
+        }
+        w.set_is_favorites(favorites_list);
+        if favorites_list {
+            self.fill_gallery(&game.events);
+        }
         let favorites = load_favorites(&clips_dir());
         // Ohne Spielprotokoll gibt es keine Spielzeit: dann die Clips gleichmäßig auf der Leiste verteilen.
         let timed = game.length > 0.0;
@@ -1789,7 +1915,7 @@ impl App {
                 label: e.label.clone().into(),
                 kind: event_kind(&e.label),
                 favorite: favorites.contains(&e.clip),
-                path: clips_dir().join(&e.clip).to_string_lossy().as_ref().into(),
+                path: clip_path(&e.clip).to_string_lossy().as_ref().into(),
                 offset: e.offset as f32,
                 pos: positions[i] as f32,
             })
@@ -1801,6 +1927,62 @@ impl App {
         if reset || current < 0 || current >= count {
             self.select_event(if count > 0 { 0 } else { -1 }, false);
         }
+    }
+
+    /// Kacheln für die Favoriten-Galerie. Die Vorschaubilder dekodiert ein Hintergrund-Thread nacheinander.
+    fn fill_gallery(&self, events: &[LoggedEvent]) {
+        let w = self.window();
+        let items: Vec<GalleryItem> = events
+            .iter()
+            .map(|e| GalleryItem {
+                image: thumbnail_cache(&e.clip)
+                    .map(slint::Image::from_rgba8)
+                    .unwrap_or_default(),
+                label: e.label.clone().into(),
+                date: describe(
+                    &Path::new(&e.clip)
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                )
+                .1
+                .into(),
+            })
+            .collect();
+        w.set_gallery(Rc::new(slint::VecModel::from(items)).into());
+        let jobs: Vec<(usize, String, f64)> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| thumbnail_cache(&e.clip).is_none())
+            .map(|(i, e)| (i, e.clip.clone(), e.offset))
+            .collect();
+        let weak = self.window.clone();
+        thread::spawn(move || {
+            for (i, clip, offset) in jobs {
+                let Some(pixels) = player::thumbnail(&clip_path(&clip), offset) else {
+                    continue;
+                };
+                THUMBNAILS
+                    .lock()
+                    .unwrap()
+                    .insert(clip.clone(), pixels.clone());
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    use slint::Model;
+                    let Some(w) = weak.upgrade() else { return };
+                    let model = w.get_gallery();
+                    // Die Galerie kann inzwischen neu befüllt sein: nur setzen, wenn die Kachel noch passt.
+                    if let Some(mut item) = model.row_data(i)
+                        && w.get_events()
+                            .row_data(i)
+                            .is_some_and(|e| e.path == clip_path(&clip).to_string_lossy().as_ref())
+                    {
+                        item.image = slint::Image::from_rgba8(pixels);
+                        model.set_row_data(i, item);
+                    }
+                });
+            }
+        });
     }
 
     /// Lädt den Clip des Highlights; `play` startet kurz vor dem Moment, sonst nur ein Standbild.
@@ -2244,6 +2426,45 @@ fn main() -> Result<(), slint::PlatformError> {
         let playing = a.window().get_playing();
         a.play_from(pos as f64, playing);
     });
+    let a = app.clone();
+    window.on_open_gallery_item(move |i| {
+        a.window().set_gallery_open(false);
+        a.select_event(i, true);
+    });
+    let a = app.clone();
+    window.on_show_game_log(move || {
+        let w = a.window();
+        let state = a.state.borrow();
+        let Some(game) = state.games.get(w.get_selected_game() as usize) else {
+            return;
+        };
+        let text = fs::read_to_string(clips_dir().join(&game.folder).join(GAME_TEXT_LOG))
+            .unwrap_or_default();
+        w.set_log_title(
+            format!("Protokoll: {} {}", game_title(game), game_time(game))
+                .trim()
+                .into(),
+        );
+        w.set_log_text(text.into());
+        w.set_log_open(true);
+    });
+    let weak = window.as_weak();
+    window.on_show_app_log(move || {
+        let Some(w) = weak.upgrade() else { return };
+        w.set_log_title("Protokoll von Clipr".into());
+        w.set_log_text(log::app_text().into());
+        w.set_settings_open(false);
+        w.set_log_open(true);
+    });
+    let weak = window.as_weak();
+    window.on_copy_log(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let text = format!("Clipr {}\n{}", update::CURRENT, w.get_log_text());
+        match copy_text_to_clipboard(&text) {
+            Ok(()) => show_notice(&w, "Protokoll kopiert"),
+            Err(e) => show_notice(&w, &format!("Kopieren fehlgeschlagen: {e}")),
+        }
+    });
     window.on_reveal(|path| {
         let _ = Command::new("explorer")
             .raw_arg(format!("/select,\"{path}\""))
@@ -2253,12 +2474,49 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = Command::new("explorer").arg(clips_dir()).spawn();
     });
     let weak = window.as_weak();
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     window.on_copy(move |path| {
         let Some(w) = weak.upgrade() else { return };
-        match copy_file_to_clipboard(Path::new(path.as_str())) {
-            Ok(()) => show_notice(&w, "Kopiert, mit Strg+V in Discord einfügen"),
-            Err(e) => show_notice(&w, &format!("Kopieren fehlgeschlagen: {e}")),
+        if BUSY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            show_notice(&w, "Verkleinere noch den vorigen Clip");
+            return;
         }
+        let weak = weak.clone();
+        // Fortschritt und Ergebnis kommen aus dem Arbeits-Thread in den UI-Thread.
+        let progress = {
+            let weak = weak.clone();
+            move |pct: u32| {
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_notice(format!("Für Discord verkleinern … {pct} %").into());
+                    }
+                });
+            }
+        };
+        let path = PathBuf::from(path.as_str());
+        thread::spawn(move || {
+            let result = discord::shrink(&path, progress);
+            let _ = slint::invoke_from_event_loop(move || {
+                BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+                let Some(w) = weak.upgrade() else { return };
+                let text = match result.and_then(|(file, shrunk)| {
+                    copy_file_to_clipboard(&file).map_err(std::io::Error::other)?;
+                    Ok(shrunk)
+                }) {
+                    Ok(false) => "Kopiert, mit Strg+V in Discord einfügen".to_string(),
+                    Ok(true) => {
+                        "Auf unter 20 MB verkleinert und kopiert, mit Strg+V in Discord einfügen"
+                            .to_string()
+                    }
+                    Err(e) => {
+                        log::line(format!("Kopieren für Discord fehlgeschlagen: {e}"));
+                        format!("Kopieren fehlgeschlagen: {e}")
+                    }
+                };
+                show_notice(&w, &text);
+            });
+        });
     });
     let a = app.clone();
     window.on_remove(move |path| {
@@ -2666,6 +2924,16 @@ mod tests {
         );
         // Limit kleiner als alles: der neueste Clip bleibt trotzdem
         assert_eq!(over_limit(&clips, &none, 0), ["a.mp4", "b.mp4", "c.mp4"]);
+    }
+
+    #[test]
+    fn clip_paths_use_windows_separators() {
+        // Explorers /select findet Dateien mit `/` im Pfad nicht und öffnet dann irgendeinen Ordner.
+        let p = clip_path("2026-12-07_17-25-32_Sejuani/2026-12-07_17-55-58_Sieg.mp4");
+        assert!(!p.to_string_lossy().contains('/'), "{}", p.display());
+        assert!(p.ends_with(
+            Path::new("2026-12-07_17-25-32_Sejuani").join("2026-12-07_17-55-58_Sieg.mp4")
+        ));
     }
 
     #[test]
