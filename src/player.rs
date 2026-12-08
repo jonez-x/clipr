@@ -17,11 +17,25 @@ pub fn set_volume(v: f32) {
     VOLUME.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
+#[derive(Clone)]
 pub struct ClipInfo {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
     pub fps: f64,
+    pub keyframes: Vec<f64>, // Sekunden; FFmpeg kann nur dort sofort mit dem Dekodieren beginnen
+}
+
+impl ClipInfo {
+    /// Letztes Schlüsselbild bis `t`. Mitten im Block müsste FFmpeg erst bis zu 2 s Bilder dekodieren
+    /// (~300 ms), bevor das erste Bild kommt.
+    pub fn keyframe_before(&self, t: f64) -> f64 {
+        self.keyframes
+            .iter()
+            .copied()
+            .filter(|k| *k <= t)
+            .fold(0.0, f64::max)
+    }
 }
 
 /// `60/1` oder `30000/1001` → Bilder pro Sekunde, für die Anzeige auf 24…60 begrenzt.
@@ -35,7 +49,23 @@ fn parse_rate(rate: &str) -> f64 {
     }
 }
 
+/// Schon gelesene Clips: ein Klick auf denselben Clip braucht dann kein ffprobe mehr.
+/// Clips ändern sich nach dem Speichern nicht, darum reicht der Pfad als Schlüssel.
+static PROBED: Mutex<Vec<(std::path::PathBuf, ClipInfo)>> = Mutex::new(Vec::new());
+
 pub fn probe(path: &Path) -> Option<ClipInfo> {
+    if let Some((_, info)) = PROBED.lock().unwrap().iter().find(|(p, _)| p == path) {
+        return Some(info.clone());
+    }
+    let info = probe_file(path)?;
+    PROBED
+        .lock()
+        .unwrap()
+        .push((path.to_path_buf(), info.clone()));
+    Some(info)
+}
+
+fn probe_file(path: &Path) -> Option<ClipInfo> {
     let out = crate::tool("ffprobe")
         .args([
             "-v",
@@ -43,7 +73,7 @@ pub fn probe(path: &Path) -> Option<ClipInfo> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height,avg_frame_rate:format=duration",
+            "stream=width,height,avg_frame_rate:format=duration:packet=pts_time,flags",
             "-of",
             "json",
         ])
@@ -56,6 +86,13 @@ pub fn probe(path: &Path) -> Option<ClipInfo> {
         height: v["streams"][0]["height"].as_u64()? as u32,
         duration: v["format"]["duration"].as_str()?.parse().ok()?,
         fps: parse_rate(v["streams"][0]["avg_frame_rate"].as_str().unwrap_or("30/1")),
+        keyframes: v["packets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["flags"].as_str().is_some_and(|f| f.starts_with('K')))
+            .filter_map(|p| p["pts_time"].as_str()?.parse().ok())
+            .collect(),
     })
 }
 
@@ -90,6 +127,73 @@ pub fn thumbnail(path: &Path, at: f64) -> Option<SharedPixelBuffer<Rgba8Pixel>> 
         .ok()?;
     let h = (out.stdout.len() / (W as usize * 4)) as u32;
     (h > 0).then(|| SharedPixelBuffer::clone_from_slice(&out.stdout[..(W * h * 4) as usize], W, h))
+}
+
+/// Vorgeladene Startbilder der Highlights des gewählten Spiels: (Clip, Startzeit, Bild).
+/// Ein Klick zeigt das Bild sofort, während FFmpeg im Hintergrund startet.
+static PRELOADED: Mutex<Vec<(std::path::PathBuf, f64, SharedPixelBuffer<Rgba8Pixel>)>> =
+    Mutex::new(Vec::new());
+/// Zählt bei jedem neuen Vorladen hoch; ein älterer Vorlade-Thread hört dann auf.
+static PRELOAD_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Lädt im Hintergrund für jedes Highlight (Clip, Sekunde im Clip) das Bild, bei dem die Wiedergabe beginnt,
+/// in der Größe der Player-Fläche `area`. Ersetzt, was für das vorige Spiel vorgeladen war.
+pub fn preload(highlights: Vec<(std::path::PathBuf, f64)>, area: (u32, u32)) {
+    let run = PRELOAD_RUN.fetch_add(1, Ordering::Relaxed) + 1;
+    PRELOADED.lock().unwrap().clear();
+    thread::spawn(move || {
+        // shortcut: höchstens 16 Bilder (je ~6 MB bei 1440p), reicht für fast jedes Spiel; sonst nach Bedarf laden.
+        for (path, offset) in highlights.into_iter().take(16) {
+            if PRELOAD_RUN.load(Ordering::Relaxed) != run {
+                return;
+            }
+            let Some(info) = probe(&path) else { continue };
+            let from = info.keyframe_before(offset - 3.0);
+            let (w, h) = view_size(&info, area.0, area.1);
+            if let Some(img) = frame_at(&path, from, w, h) {
+                let mut list = PRELOADED.lock().unwrap();
+                if PRELOAD_RUN.load(Ordering::Relaxed) == run {
+                    list.push((path, from, img));
+                }
+            }
+        }
+    });
+}
+
+/// Vorgeladenes Bild, wenn Clip, Startzeit und Größe passen.
+pub fn preloaded(path: &Path, from: f64, size: (u32, u32)) -> Option<Image> {
+    PRELOADED
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(p, t, img)| p == path && *t == from && (img.width(), img.height()) == size)
+        .map(|(_, _, img)| Image::from_rgba8(img.clone()))
+}
+
+/// Ein einzelnes Bild bei `at` Sekunden, genau `w`×`h` groß.
+fn frame_at(path: &Path, at: f64, w: u32, h: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let out = crate::tool("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{at:.3}"),
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!("scale={w}:{h}:flags=lanczos"),
+        ])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let len = (w * h * 4) as usize;
+    (out.stdout.len() >= len).then(|| SharedPixelBuffer::clone_from_slice(&out.stdout[..len], w, h))
 }
 
 /// Bildgröße, die genau in die Player-Fläche passt (Seitenverhältnis bleibt, nie größer als das Original).
@@ -141,8 +245,7 @@ pub fn start(
         "-hide_banner",
         "-loglevel",
         "error",
-        "-hwaccel",
-        "auto",
+        // Ohne -hwaccel: die GPU-Dekodierung braucht ~130 ms zum Einrichten, und das spürt man bei jedem Klick.
         "-ss",
         &seek,
         "-i",
@@ -210,27 +313,20 @@ fn show_frames(
     let mut start: Option<Instant> = None;
     let mut n = 0u32;
     while !stop.load(Ordering::Relaxed) && src.read_exact(&mut buf).is_ok() {
+        // Das Bild gibt den Takt vor und läuft sofort los; der Ton springt beim Start an dieselbe Stelle.
+        // Würde das Bild auf den Ton warten, stünde es nach jedem Klick bis zu einer halben Sekunde still.
         if !still {
-            // Takt vom Ton übernehmen; kommt der nicht binnen 500 ms, läuft das Bild nach eigener Uhr.
             let t0 = *start.get_or_insert_with(|| {
-                let waited = Instant::now();
-                loop {
-                    if let Some(t) = *clock.lock().unwrap() {
-                        return t;
-                    }
-                    if waited.elapsed() > Duration::from_millis(500) || stop.load(Ordering::Relaxed)
-                    {
-                        return Instant::now();
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
+                let t = Instant::now();
+                *clock.lock().unwrap() = Some(t);
+                t
             });
             let due = t0 + Duration::from_secs_f64(n as f64 / fps);
             let now = Instant::now();
             if now < due {
                 thread::sleep(due - now);
             } else if now - due > Duration::from_millis(100) {
-                n += 1; // zu spät: Bild auslassen, damit es zum Ton aufschließt
+                n += 1; // zu spät: Bild auslassen, damit es wieder im Takt ist
                 continue;
             }
         }
@@ -267,6 +363,19 @@ fn play_audio(
     let ready = client.set_get_eventhandle()?;
     let render = client.get_audiorenderclient()?;
 
+    // Warten, bis das erste Bild zu sehen ist, und die seitdem vergangene Zeit im Ton überspringen.
+    let t0 = loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if let Some(t) = *clock.lock().unwrap() {
+            break t;
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+    let behind = (t0.elapsed().as_secs_f64() * 48_000.0) as u64 * 8;
+    std::io::copy(&mut (&mut src).take(behind), &mut std::io::sink())?;
+
     let mut buf = Vec::new();
     let mut started = false;
     while !stop.load(Ordering::Relaxed) {
@@ -284,7 +393,6 @@ fn play_audio(
         render.write_to_device(&buf, None)?;
         if !started {
             client.start_stream()?;
-            *clock.lock().unwrap() = Some(Instant::now());
             started = true;
         }
         let _ = ready.wait_for_event(1000);
@@ -303,6 +411,39 @@ mod tests {
         assert_eq!(img.width(), 480);
         assert!(img.height() > 100, "{}", img.height());
         assert!(img.as_bytes().iter().any(|&b| b > 40), "nicht nur schwarz");
+    }
+
+    #[test]
+    #[ignore = "braucht einen echten Clip"]
+    fn probes_real_clip_once() {
+        let clip = std::env::var("CLIPR_TEST_CLIP").unwrap();
+        let path = std::path::Path::new(&clip);
+        let t = std::time::Instant::now();
+        let info = super::probe(path).unwrap();
+        let first = t.elapsed();
+        let t = std::time::Instant::now();
+        super::probe(path).unwrap();
+        eprintln!(
+            "{} Schlüsselbilder, erstes Mal {first:?}, danach {:?}",
+            info.keyframes.len(),
+            t.elapsed()
+        );
+        assert!(info.keyframes.len() > 5);
+        assert!(t.elapsed() < std::time::Duration::from_millis(5));
+    }
+
+    #[test]
+    fn finds_keyframe_before() {
+        let info = super::ClipInfo {
+            width: 1,
+            height: 1,
+            duration: 30.0,
+            fps: 60.0,
+            keyframes: vec![0.04, 2.07, 4.12, 6.16],
+        };
+        assert_eq!(info.keyframe_before(5.0), 4.12);
+        assert_eq!(info.keyframe_before(4.12), 4.12);
+        assert_eq!(info.keyframe_before(0.0), 0.0);
     }
 
     #[test]

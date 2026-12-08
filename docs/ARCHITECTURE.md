@@ -61,7 +61,7 @@ Each match gets a `game.json` in its folder next to its clips. It holds the cham
 
 ## Error log
 
-`log::line` writes a timestamped line to `%APPDATA%\Clipr\clipr.log` (rotated to `clipr.old.log` at 2 MB) and, while a game is recorded, to that game's buffer, which is saved as `log.txt` next to `game.json`. It records the recording settings, every FFmpeg stderr line, each highlight (and whether it was clipped), saved and failed clips, and the end of the game. If FFmpeg exits during a game, Clipr logs the exit status and starts it again.
+`log::line` writes a timestamped line to `%APPDATA%\Clipr\clipr.log` (rotated to `clipr.old.log` at 2 MB) and, while a game is recorded, to that game's buffer, which is saved as `log.txt` next to `game.json`. It records the recording settings, every FFmpeg stderr line, each highlight (and whether it was clipped), saved and failed clips, and the end of the game. If FFmpeg exits during a game, or writes no new segment for 8 seconds (ddagrab can lose the desktop with `DXGI_ERROR_ACCESS_LOST` and keep running without frames), Clipr logs it and starts FFmpeg again.
 
 ## Sharing to Discord
 

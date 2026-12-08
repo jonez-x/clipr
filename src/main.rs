@@ -566,6 +566,20 @@ fn segments_since(
     segs
 }
 
+/// So lange darf FFmpeg ohne neues Segment bleiben, bevor die Aufnahme als hängend gilt (3 Segmente).
+const STALL: Duration = Duration::from_secs(8);
+
+/// Wie lange das neueste Segment im Puffer her ist; `None`, wenn es noch keins gibt.
+fn newest_segment_age(buffer: &Path) -> Option<Duration> {
+    fs::read_dir(buffer)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "ts"))
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .max()
+        .map(|t| t.elapsed().unwrap_or_default())
+}
+
 /// Speichert den Clip und liefert Pfad und Startzeitpunkt (für die Position der Events im Clip).
 fn save_clip(
     buffer: &Path,
@@ -1533,6 +1547,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
     let mut misses = 0u32; // Fehlversuche in Folge
     let mut clock: Option<(f64, SystemTime)> = None; // letzte Spielzeit und wann sie galt
     let mut start_failed = false; // FFmpeg-Startfehler nur einmal melden, nicht jede Sekunde
+    let mut recorder_since = Instant::now(); // wann FFmpeg zuletzt gestartet wurde
     let save = |log: &mut Option<GameLog>, p: Pending| {
         let folder = log.as_mut().map_or(String::new(), |l| {
             if l.folder.is_empty() {
@@ -1600,6 +1615,20 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                     log::line(format!("FFmpeg unerwartet beendet ({status}), starte neu"));
                     recorder = None;
                 }
+                // Verliert ddagrab den Bildschirm (887a0026 bei Vollbildwechsel, Alt+Tab, UAC), läuft FFmpeg
+                // weiter, schreibt aber nichts mehr. Dann hilft nur ein Neustart.
+                if recorder.is_some()
+                    && recorder_since.elapsed() > STALL
+                    && newest_segment_age(&buffer).is_none_or(|age| age > STALL)
+                    && let Some(mut child) = recorder.take()
+                {
+                    log::line(format!(
+                        "Aufnahme hängt, seit {} s kein neues Bild, starte FFmpeg neu",
+                        STALL.as_secs()
+                    ));
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
                 if recorder.is_none() {
                     let new_game = log.is_none();
                     if new_game && !start_failed {
@@ -1617,6 +1646,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                         Ok(child) => {
                             start_failed = false;
                             recorder = Some(child);
+                            recorder_since = Instant::now();
                             if new_game {
                                 watcher = Watcher::default();
                                 cs_watcher = cs2::Watcher::default();
@@ -1871,6 +1901,14 @@ impl App {
         w.set_game_has_log(
             !game.folder.is_empty() && clips_dir().join(&game.folder).join(GAME_TEXT_LOG).exists(),
         );
+        // Startbilder schon jetzt im Hintergrund laden: dann zeigt ein Klick auf ein Highlight sofort etwas.
+        player::preload(
+            game.events
+                .iter()
+                .map(|e| (clip_path(&e.clip), e.offset))
+                .collect(),
+            self.player_area(),
+        );
         let favorites_list = game.id == FAVORITES;
         // Galerie öffnen, sobald man zu den Favoriten wechselt (auch beim Start), nicht bei jedem Neueinlesen
         if reset || favorites_list != w.get_is_favorites() {
@@ -2020,10 +2058,23 @@ impl App {
             .collect();
         w.set_clip_marks(Rc::new(slint::VecModel::from(marks)).into());
         w.set_duration(info.duration as f32);
+        let from = info.keyframe_before(event.offset - 3.0); // kurz vor die Aktion springen
         state.clip = Some((path, info));
         drop(state);
-        let from = (event.offset - 3.0).max(0.0); // direkt vor die Aktion springen
         self.play_from(from, play);
+    }
+
+    /// Physische Pixel der Player-Fläche, damit das Bild 1:1 und nicht grob hochskaliert erscheint.
+    fn player_area(&self) -> (u32, u32) {
+        let w = self.window();
+        let sf = w.window().scale_factor();
+        match (
+            (w.get_screen_width() * sf) as u32,
+            (w.get_screen_height() * sf) as u32,
+        ) {
+            (bw, bh) if bw > 0 && bh > 0 => (bw, bh),
+            _ => (1280, 720),
+        }
     }
 
     fn play_from(self: &Rc<Self>, from: f64, play: bool) {
@@ -2047,17 +2098,11 @@ impl App {
                 w.set_playing(false);
             }
         };
-        // Physische Pixel der Player-Fläche, damit das Bild 1:1 und nicht grob hochskaliert erscheint.
-        let sf = w.window().scale_factor();
-        let (bw, bh) = (
-            (w.get_screen_width() * sf) as u32,
-            (w.get_screen_height() * sf) as u32,
-        );
-        let size = if bw > 0 && bh > 0 {
-            player::view_size(info, bw, bh)
-        } else {
-            player::view_size(info, 1280, 720)
-        };
+        let (bw, bh) = self.player_area();
+        let size = player::view_size(info, bw, bh);
+        if let Some(img) = player::preloaded(path, from, size) {
+            w.set_frame(img); // sofort, FFmpeg liefert die nächsten Bilder gleich nach
+        }
         match player::start(path, size, info.fps, from, !play, on_frame, on_end) {
             Ok(p) => {
                 state.playback = Some(p);

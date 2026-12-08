@@ -4,6 +4,18 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Changed
+
+- The window is drawn on the graphics card (OpenGL) instead of the CPU, so scrolling, hovering and playback feel smoother, especially in large windows
+- Clicking a highlight shows it at once: the start frame of every highlight in the selected game is preloaded, playback starts at the nearest keyframe, and the picture no longer waits for the sound to start
+- The player decodes in software: the first frame comes about 130 ms sooner, at the cost of about one CPU core while a clip plays
+
+### Fixed
+
+- Recording silently stopped for the rest of a game when Windows took screen capture away from FFmpeg (`887a0026`, after fullscreen switches, Alt+Tab or UAC prompts). Clipr now restarts FFmpeg when no new video arrives for 8 seconds
+
 ## [0.4.0] - 2026-12-08
 
 ### Added
@@ -82,7 +94,8 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/jonez-x/clipr/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jonez-x/clipr/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jonez-x/clipr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jonez-x/clipr/compare/v0.1.0...v0.2.0
