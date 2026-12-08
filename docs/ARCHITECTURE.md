@@ -59,9 +59,13 @@ Warmup does not count. While you are dead CS2 reports the player you spectate; C
 
 Siege offers no local API or game state integration, and reading its memory would conflict with BattlEye. Clipr only looks for a running `RainbowSix.exe` (or the Vulkan/DX11 variant) with a visible window, records that window like the other games, and ends the match when the process is gone. Clips come from the clip key.
 
+## Teamfight Tactics
+
+Since patch 18.6 TFT runs in its own client (`TFTClient-Win64-Shipping.exe`) and the Live Client API on port 2999 is gone. `tft.rs` tails `%LOCALAPPDATA%\TFT\Saved\Logs\TFT.log`: a match runs from `Session for teamfighttactics… updated phase from … to Gameplay` until the phase changes again. Highlights are the voice lines the client logs (`Trigger[Audio.Event.VO.Army.Round.UnitCombatVictory]` for a won fight, `…StarUp.3Star`), timed by the log's UTC timestamps. At the end the placement comes from `TFTEoGStats.json`, matched to the player's PUUID from the log; in Double Up it is the team's place. Riot does not document any of this, so a patch can break the highlights; detection of the running client and the clip key do not depend on it.
+
 ## Games and icons
 
-Each `game.json` stores its game (`lol`, `cs2`, `r6`). Logs from before 0.5.0 have none; they count as CS2 when the title is a CS2 map, otherwise as League. The icons are not shipped with Clipr: at startup it extracts them from the usual install locations (Riot Games folder, Steam libraries, Ubisoft Connect's registry entry) and, when a game is recorded for the first time, from the running game's executable. They are cached as raw RGBA in `%APPDATA%\Clipr\icons`. Without an icon the UI shows a short label.
+Each `game.json` stores its game (`lol`, `cs2`, `r6`, `tft`). Logs from before 0.5.0 have none; they count as CS2 when the title is a CS2 map, otherwise as League. The icons are not shipped with Clipr: at startup it extracts them from the usual install locations (Riot Games folder, Steam libraries, Ubisoft Connect's registry entry) and, when a game is recorded for the first time, from the running game's executable. They are cached as raw RGBA in `%APPDATA%\Clipr\icons`. Without an icon the list shows a short label, and the settings grey the game out as not found.
 
 ## Game log
 

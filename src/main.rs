@@ -1,4 +1,4 @@
-//! Clipr: nimmt League of Legends, Counter-Strike 2 und Rainbow Six Siege im Hintergrund auf und speichert Highlights automatisch als MP4.
+//! Clipr: nimmt League of Legends, Counter-Strike 2, Rainbow Six Siege und Teamfight Tactics im Hintergrund auf und speichert Highlights automatisch als MP4.
 //!
 //! FFmpeg nimmt Bild (ddagrab + NVENC) in einen 60-s-Ringpuffer aus 2-s-Segmenten auf.
 //! Diese App liefert den Spielsound (WASAPI-Loopback), liest die League Live Client API
@@ -30,6 +30,7 @@ mod games;
 mod hotkey;
 mod log;
 mod player;
+mod tft;
 mod update;
 
 /// Kommandozeilen-Tool (ffmpeg, ffprobe) ohne aufpoppendes Konsolenfenster.
@@ -206,7 +207,7 @@ fn crop_to_monitor(window: Rect, monitor: Rect, output: u32) -> Option<Region> {
     })
 }
 
-/// Fenster des laufenden Spiels: League (nicht der Client), Counter-Strike 2 oder Rainbow Six Siege.
+/// Fenster des laufenden Spiels: League (nicht der Client), Counter-Strike 2, Rainbow Six Siege oder TFT.
 fn game_window() -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     use windows::core::w;
@@ -216,6 +217,7 @@ fn game_window() -> Option<windows::Win32::Foundation::HWND> {
             .or_else(|_| FindWindowW(None, w!("Counter-Strike 2")))
             .ok()
             .or_else(games::siege_window)
+            .or_else(games::tft_window)
     }
 }
 
@@ -853,6 +855,7 @@ fn show_game_icons(w: &AppWindow) {
     icons.set_league(image(games::Kind::League));
     icons.set_cs2(image(games::Kind::Cs2));
     icons.set_siege(image(games::Kind::Siege));
+    icons.set_tft(image(games::Kind::Tft));
 }
 
 /// Startzeit eines Spiels, z. B. `21:03`; leer ohne Spielprotokoll.
@@ -999,6 +1002,7 @@ struct Settings {
     clip_victory: bool,
     clip_assists: bool,
     clip_deaths: bool,
+    clip_rounds: bool, // TFT: gewonnene Kämpfe
 
     // Clip-Länge in Sekunden vor und nach dem Highlight
     pre_roll: u32,
@@ -1020,6 +1024,7 @@ struct Settings {
     record_league: bool,
     record_cs2: bool,
     record_siege: bool,
+    record_tft: bool,
 
     // Taste für manuellen Clip: 0 aus, 1 Alt+F10, 2 Alt+F9, 3 Strg+Umschalt+S
     hotkey: i32,
@@ -1043,6 +1048,7 @@ impl Default for Settings {
             clip_victory: true,
             clip_assists: false,
             clip_deaths: false,
+            clip_rounds: false,
             pre_roll: 15,
             post_roll: 5,
             encoder: 0,
@@ -1055,6 +1061,7 @@ impl Default for Settings {
             record_league: true,
             record_cs2: true,
             record_siege: true,
+            record_tft: true,
             hotkey: 1,
             clips_dir: String::new(),
             volume: 1.0,
@@ -1074,6 +1081,7 @@ impl Settings {
             "Sieg" => self.clip_victory,
             "Assist" => self.clip_assists,
             "Tod" => self.clip_deaths,
+            "Runde" => self.clip_rounds,
             _ => true,
         }
     }
@@ -1633,9 +1641,13 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
         League(Box<Game>),
         Cs(cs2::State),
         Siege,
+        Tft(tft::Tick),
     }
+    let mut tft_watcher = tft::Watcher::default();
     loop {
         let wanted = load_settings();
+        // Immer mitlesen, auch wenn TFT nicht aufgenommen wird: sonst kämen beim Einschalten alte Highlights.
+        let tft = games::tft_running().then(|| tft_watcher.poll()).flatten();
         let source = wanted
             .record_league
             .then(|| {
@@ -1656,13 +1668,15 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
             })
             .or_else(|| {
                 (wanted.record_siege && games::siege_window().is_some()).then_some(Source::Siege)
-            });
+            })
+            .or_else(|| wanted.record_tft.then_some(tft).flatten().map(Source::Tft));
         match &source {
             Some(src) => {
                 let kind = match src {
                     Source::League(_) => games::Kind::League,
                     Source::Cs(_) => games::Kind::Cs2,
                     Source::Siege => games::Kind::Siege,
+                    Source::Tft(_) => games::Kind::Tft,
                 };
                 misses = 0;
                 // FFmpeg kann mitten im Spiel aussteigen (Vollbildwechsel, Grafiktreiber): neu starten,
@@ -1757,6 +1771,12 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                         String::new(),
                         None,
                         Vec::new(),
+                    ),
+                    Source::Tft(tick) => (
+                        started.elapsed().as_secs_f64(),
+                        String::new(),
+                        tick.result.as_deref(),
+                        tick.highlights.clone(),
                     ),
                 };
                 clock = Some((time, SystemTime::now()));
@@ -2286,12 +2306,14 @@ impl App {
         w.set_clip_victory(s.clip_victory);
         w.set_clip_assists(s.clip_assists);
         w.set_clip_deaths(s.clip_deaths);
+        w.set_clip_rounds(s.clip_rounds);
         w.set_pre_roll(s.pre_roll as i32);
         w.set_post_roll(s.post_roll as i32);
         w.set_hotkey(s.hotkey);
         w.set_record_league(s.record_league);
         w.set_record_cs2(s.record_cs2);
         w.set_record_siege(s.record_siege);
+        w.set_record_tft(s.record_tft);
         // Aufnahme
         w.set_encoder(s.encoder);
         w.set_gpu_name(gpu_vendor().map_or("nicht erkannt", Vendor::name).into());
@@ -2352,6 +2374,7 @@ impl App {
             clip_victory: w.get_clip_victory(),
             clip_assists: w.get_clip_assists(),
             clip_deaths: w.get_clip_deaths(),
+            clip_rounds: w.get_clip_rounds(),
             pre_roll: w.get_pre_roll().clamp(5, 30) as u32,
             post_roll: w.get_post_roll().clamp(2, 15) as u32,
             encoder: w.get_encoder(),
@@ -2371,6 +2394,7 @@ impl App {
             record_league: w.get_record_league(),
             record_cs2: w.get_record_cs2(),
             record_siege: w.get_record_siege(),
+            record_tft: w.get_record_tft(),
             // Standardordner nicht fest eintragen, damit er mit dem Benutzerprofil wandert
             clips_dir: if Path::new(&folder) == default_clips_dir() {
                 String::new()

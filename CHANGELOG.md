@@ -4,6 +4,14 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08
+
+### Added
+
+- Teamfight Tactics (the standalone client since patch 18.6): Clipr records TFT matches and saves clips for 3-star units and first place. Clips of won fights can be turned on under *Clips bei → Runden (TFT)*. The highlights come from the log TFT writes itself, so a TFT patch can change them
+- *Einstellungen → Spiele aufnehmen* shows the games Clipr found on your PC with their icon. Games it did not find are greyed out
+
+
 ## [0.5.0] - 2026-12-08
 
 ### Added
@@ -107,7 +115,8 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/jonez-x/clipr/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jonez-x/clipr/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/jonez-x/clipr/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jonez-x/clipr/compare/v0.3.0...v0.4.0

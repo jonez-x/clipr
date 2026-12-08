@@ -1,4 +1,4 @@
-//! Die unterstützten Spiele: Namen, Erkennung von Rainbow Six Siege und die Spiel-Icons.
+//! Die unterstützten Spiele: Namen, Erkennung von Rainbow Six Siege und TFT und die Spiel-Icons.
 //!
 //! Die Icons stammen aus den installierten Spieldateien des Nutzers (nicht aus dem Repo, die Logos gehören
 //! Riot, Valve und Ubisoft). Gelesen wird beim Start aus den üblichen Installationsorten und bei jeder Aufnahme
@@ -12,9 +12,10 @@ pub enum Kind {
     League,
     Cs2,
     Siege,
+    Tft,
 }
 
-pub const ALL: [Kind; 3] = [Kind::League, Kind::Cs2, Kind::Siege];
+pub const ALL: [Kind; 4] = [Kind::League, Kind::Cs2, Kind::Siege, Kind::Tft];
 
 impl Kind {
     /// Kennung im Spielprotokoll (`game.json`).
@@ -23,6 +24,7 @@ impl Kind {
             Kind::League => "lol",
             Kind::Cs2 => "cs2",
             Kind::Siege => "r6",
+            Kind::Tft => "tft",
         }
     }
 
@@ -31,15 +33,17 @@ impl Kind {
             Kind::League => "League of Legends",
             Kind::Cs2 => "Counter-Strike 2",
             Kind::Siege => "Rainbow Six Siege",
+            Kind::Tft => "Teamfight Tactics",
         }
     }
 
-    /// Nummer für die UI (1…3, 0 = kein Spiel), siehe `GameIcon` in app.slint.
+    /// Nummer für die UI (1…4, 0 = kein Spiel), siehe `GameIcon` in app.slint.
     pub fn ui(self) -> i32 {
         match self {
             Kind::League => 1,
             Kind::Cs2 => 2,
             Kind::Siege => 3,
+            Kind::Tft => 4,
         }
     }
 
@@ -109,6 +113,18 @@ fn pid_of(exes: &[&str]) -> Option<u32> {
 /// Das größte sichtbare Fenster von Siege; `None`, solange das Spiel nicht läuft.
 pub fn siege_window() -> Option<windows::Win32::Foundation::HWND> {
     window_of(siege_pid()?)
+}
+
+/// Läuft der TFT-Client? Er läuft auch in der Lobby; ob ein Spiel läuft, steht im Log (siehe tft.rs).
+pub fn tft_running() -> bool {
+    pid_of(&TFT_EXES).is_some()
+}
+
+const TFT_EXES: [&str; 1] = ["TFTClient-Win64-Shipping.exe"];
+
+/// Das Fenster von TFT.
+pub fn tft_window() -> Option<windows::Win32::Foundation::HWND> {
+    window_of(pid_of(&TFT_EXES)?)
 }
 
 /// Größtes sichtbares Fenster eines Prozesses.
@@ -207,15 +223,15 @@ fn install_paths(kind: Kind) -> Vec<PathBuf> {
             .map(|l| l.join("steamapps").join("common").join(rel))
             .collect::<Vec<_>>()
     };
-    match kind {
-        Kind::League => ["C:\\Riot Games", "D:\\Riot Games", "E:\\Riot Games"]
+    let riot = |rel: &str| {
+        ["C:\\Riot Games", "D:\\Riot Games", "E:\\Riot Games"]
             .into_iter()
-            .map(|d| {
-                Path::new(d)
-                    .join("League of Legends")
-                    .join("LeagueClient.exe")
-            })
-            .collect(),
+            .map(|d| Path::new(d).join(rel))
+            .collect::<Vec<_>>()
+    };
+    match kind {
+        Kind::League => riot("League of Legends\\LeagueClient.exe"),
+        Kind::Tft => riot("Teamfight Tactics\\Live\\TFTClient.exe"),
         Kind::Cs2 => steam(r"Counter-Strike Global Offensive\game\bin\win64\cs2.exe"),
         Kind::Siege => {
             let mut paths = steam(r"Tom Clancy's Rainbow Six Siege\RainbowSix.exe");

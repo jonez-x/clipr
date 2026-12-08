@@ -76,14 +76,15 @@ export global GameIcons {
     in property <image> league;
     in property <image> cs2;
     in property <image> siege;
+    in property <image> tft;
     public pure function image(kind: int) -> image {
-        kind == 1 ? league : kind == 2 ? cs2 : siege
+        kind == 1 ? league : kind == 2 ? cs2 : kind == 3 ? siege : tft
     }
     public pure function short(kind: int) -> string {
-        kind == 1 ? "LoL" : kind == 2 ? "CS2" : kind == 3 ? "R6" : ""
+        kind == 1 ? "LoL" : kind == 2 ? "CS2" : kind == 3 ? "R6" : kind == 4 ? "TFT" : ""
     }
     public pure function name(kind: int) -> string {
-        kind == 1 ? "League of Legends" : kind == 2 ? "Counter-Strike 2" : kind == 3 ? "Rainbow Six Siege" : ""
+        kind == 1 ? "League of Legends" : kind == 2 ? "Counter-Strike 2" : kind == 3 ? "Rainbow Six Siege" : kind == 4 ? "Teamfight Tactics" : ""
     }
 }
 
@@ -697,6 +698,7 @@ export component AppWindow inherits Window {
     in-out property <bool> record-league: true;
     in-out property <bool> record-cs2: true;
     in-out property <bool> record-siege: true;
+    in-out property <bool> record-tft: true;
     in property <bool> game-has-log; // log.txt liegt im Spielordner
     in property <bool> is-favorites;  // die Favoriten-Liste ist gewählt
     in property <[GalleryItem]> gallery;
@@ -727,6 +729,7 @@ export component AppWindow inherits Window {
     in-out property <bool> clip-victory;
     in-out property <bool> clip-assists;
     in-out property <bool> clip-deaths;
+    in-out property <bool> clip-rounds;
     in-out property <int> pre-roll: 15;
     in-out property <int> post-roll: 5;
     in-out property <int> hotkey; // 0 aus, 1 Alt+F10, 2 Alt+F9, 3 Strg+Umschalt+S
@@ -936,7 +939,7 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "Starte League of Legends, Counter-Strike 2 oder Rainbow Six Siege. Highlights landen automatisch hier,\nin Siege speicherst du sie mit der Clip-Taste.";
+                    text: "Starte League of Legends, TFT, Counter-Strike 2 oder Rainbow Six Siege. Highlights landen automatisch hier,\nin Siege speicherst du sie mit der Clip-Taste.";
                     font-size: 13px;
                     color: Theme.text-2;
                     horizontal-alignment: center;
@@ -1285,27 +1288,36 @@ export component AppWindow inherits Window {
                                     { kind: 1, hint: "Highlights automatisch über Riots Live Client API." },
                                     { kind: 2, hint: "Highlights automatisch über Valves Game State Integration. CS2 einmal neu starten, nachdem Clipr installiert wurde." },
                                     { kind: 3, hint: "Siege meldet keine Ereignisse: Clipr nimmt im Hintergrund auf, Clips speicherst du mit der Clip-Taste." },
+                                    { kind: 4, hint: "Highlights aus dem Log, das TFT selbst schreibt: 3 Sterne, Platz 1 und auf Wunsch gewonnene Kämpfe." },
                                 ]: HorizontalLayout {
+                                    // Installiert heißt: Clipr hat die Spieldatei gefunden und ihr Icon gelesen.
+                                    property <bool> found: GameIcons.image(g.kind).width > 0;
                                     spacing: 12px;
                                     VerticalLayout {
                                         alignment: start;
                                         padding-top: 2px;
-                                        GameIcon { kind: g.kind; size: 20px; }
+                                        width: 20px;
+                                        if found: GameIcon { kind: g.kind; size: 20px; }
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         spacing: 2px;
-                                        Text { text: GameIcons.name(g.kind); font-size: 14px; color: Theme.text; }
+                                        Text {
+                                            text: found ? GameIcons.name(g.kind) : GameIcons.name(g.kind) + " · nicht gefunden";
+                                            font-size: 14px;
+                                            color: found ? Theme.text : Theme.muted;
+                                        }
                                         Text { text: g.hint; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
                                     }
                                     VerticalLayout {
                                         alignment: start;
                                         Switch {
-                                            checked: g.kind == 1 ? root.record-league : g.kind == 2 ? root.record-cs2 : root.record-siege;
+                                            checked: g.kind == 1 ? root.record-league : g.kind == 2 ? root.record-cs2 : g.kind == 3 ? root.record-siege : root.record-tft;
                                             toggled => {
                                                 if g.kind == 1 { root.record-league = self.checked; }
                                                 if g.kind == 2 { root.record-cs2 = self.checked; }
                                                 if g.kind == 3 { root.record-siege = self.checked; }
+                                                if g.kind == 4 { root.record-tft = self.checked; }
                                             }
                                         }
                                     }
@@ -1329,6 +1341,7 @@ export component AppWindow inherits Window {
                                     Chip { text: "Sieg"; on <=> root.clip-victory; }
                                     Chip { text: "Assists"; on <=> root.clip-assists; }
                                     Chip { text: "Tode"; on <=> root.clip-deaths; }
+                                    Chip { text: "Runden (TFT)"; on <=> root.clip-rounds; }
                                 }
                             }
 

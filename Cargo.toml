@@ -1,6 +1,6 @@
 [package]
 name = "clipr"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Ultra-lightweight, open-source auto-clip recorder for League of Legends on Windows"
 license = "GPL-3.0-only"

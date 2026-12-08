@@ -4,7 +4,7 @@
 
 # Clipr
 
-**Ultra-lightweight, open-source auto-clip recorder for League of Legends, Counter-Strike 2 and Rainbow Six Siege.**
+**Ultra-lightweight, open-source auto-clip recorder for League of Legends, Teamfight Tactics, Counter-Strike 2 and Rainbow Six Siege.**
 No paywall. No cloud. No ads. No account.
 
 [![CI](https://github.com/jonez-x/clipr/actions/workflows/ci.yml/badge.svg)](https://github.com/jonez-x/clipr/actions/workflows/ci.yml)
@@ -20,6 +20,7 @@ Clipr sits in your system tray and keeps the last 90 seconds of your game in a r
 
 - **Automatic highlights:** kills, double to penta kills, aces, Dragon/Baron/Herald and victories, detected through Riot's official Live Client Data API
 - **Counter-Strike 2:** kills, multikills in a round, aces and match wins, detected through Valve's official Game State Integration
+- **Teamfight Tactics:** 3-star units, first place and, if you want, won fights, read from the log TFT writes itself
 - **Rainbow Six Siege:** recorded in the background, saved with the clip key. Siege has no official event interface, so highlights are not detected automatically
 - **Sorted by game:** every match shows its game's icon, and the list can be filtered by game
 - **Light on resources:** around 30 MB of RAM, the GPU does the encoding (NVIDIA, AMD or Intel), and saving a clip is a lossless remux that takes under a second
@@ -38,7 +39,7 @@ Clipr sits in your system tray and keeps the last 90 seconds of your game in a r
 
 1. Download [`clipr-setup.exe`](https://github.com/jonez-x/clipr/releases/latest/download/clipr-setup.exe) from the latest release and run it. No admin rights needed, FFmpeg is included.
 2. Keep *Start with Windows* checked, so Clipr waits quietly in the tray and records every game.
-3. Play League, Counter-Strike 2 or Rainbow Six Siege. The tray icon's dot turns red while Clipr is recording.
+3. Play League, Teamfight Tactics, Counter-Strike 2 or Rainbow Six Siege. The tray icon's dot turns red while Clipr is recording.
 
 For Counter-Strike 2, Clipr places a small file, `gamestate_integration_clipr.cfg`, in the game's `cfg` folder when it starts. If CS2 was already running, restart it once.
 
@@ -76,6 +77,7 @@ FFmpeg captures the game window with `ddagrab` and encodes on the GPU into 2-sec
 - [ ] English UI and translations
 - [x] Counter-Strike 2
 - [x] Rainbow Six Siege (clip key only)
+- [x] Teamfight Tactics
 - [ ] More games
 
 Have an idea? [Open a feature request](https://github.com/jonez-x/clipr/issues/new?template=feature_request.yml).
