@@ -6,6 +6,7 @@ import "fonts/IBMPlexSans-SemiBold.ttf";
 import "fonts/IBMPlexMono-Regular.ttf";
 
 export struct GameItem {
+    game: int,       // 1 League, 2 CS2, 3 Siege, 0 Favoriten/einzelne Clips
     title: string,   // Champion (oder „Favoriten“, „Einzelne Clips“)
     result: string,  // Sieg, Niederlage oder leer
     time: string,    // Uhrzeit des Spielstarts
@@ -67,6 +68,97 @@ global Icons {
             : kind == 7 ? @image-url("icons/user-plus.svg")
             : kind == 8 ? @image-url("icons/skull.svg")
             : @image-url("icons/film.svg")
+    }
+}
+
+// Echte Spiel-Icons aus den installierten Spielen (setzt main.rs); leer, solange Clipr ein Spiel nicht gefunden hat.
+export global GameIcons {
+    in property <image> league;
+    in property <image> cs2;
+    in property <image> siege;
+    public pure function image(kind: int) -> image {
+        kind == 1 ? league : kind == 2 ? cs2 : siege
+    }
+    public pure function short(kind: int) -> string {
+        kind == 1 ? "LoL" : kind == 2 ? "CS2" : kind == 3 ? "R6" : ""
+    }
+    public pure function name(kind: int) -> string {
+        kind == 1 ? "League of Legends" : kind == 2 ? "Counter-Strike 2" : kind == 3 ? "Rainbow Six Siege" : ""
+    }
+}
+
+// Spiel-Icon; ohne echtes Icon ein Kürzel im Kästchen, damit man die Spiele trotzdem auseinanderhält.
+component GameIcon inherits Rectangle {
+    in property <int> kind;
+    in property <length> size: 16px;
+    property <bool> real: GameIcons.image(kind).width > 0;
+    // Feste Breite, damit Titel daneben gleich weit eingerückt sind, ob Icon oder Kürzel
+    width: size * 1.75;
+    height: size;
+    accessible-role: image;
+    accessible-label: GameIcons.name(kind);
+    if real: Image {
+        x: 0;
+        source: GameIcons.image(root.kind);
+        width: root.size;
+        height: root.size;
+        image-fit: contain;
+    }
+    if !real: Rectangle {
+        x: 0;
+        width: badge.preferred-width + 8px;
+        height: root.size;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        background: Theme.raised;
+        badge := Text {
+            text: GameIcons.short(root.kind);
+            font-size: root.size * 0.55;
+            font-weight: 600;
+            color: Theme.text-2;
+        }
+    }
+}
+
+// Ein Filter in der Spieleliste: „Alle“ (kind 0) oder ein Spiel.
+component FilterChip inherits Rectangle {
+    in property <int> kind;
+    in property <bool> selected;
+    callback clicked();
+    height: 28px;
+    width: row.preferred-width + 16px;
+    border-radius: 6px;
+    background: selected ? Theme.raised : touch.has-hover ? Theme.card : transparent;
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    accessible-role: button;
+    accessible-label: kind == 0 ? "Alle Spiele" : GameIcons.name(kind);
+    accessible-action-default => { clicked(); }
+    row := HorizontalLayout {
+        x: 8px;
+        spacing: 6px;
+        alignment: center;
+        if root.kind > 0: VerticalLayout {
+            alignment: center;
+            // nur der sichtbare Teil der festen Icon-Breite, sonst wäre rechts Leerraum im Chip
+            Rectangle {
+                width: GameIcons.image(root.kind).width > 0 ? 16px : 26px;
+                height: 16px;
+                clip: true;
+                GameIcon { x: 0; kind: root.kind; size: 16px; }
+            }
+        }
+        if root.kind == 0: Text {
+            text: "Alle";
+            font-size: 12px;
+            font-weight: 500;
+            color: root.selected ? Theme.text : Theme.text-2;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -391,6 +483,10 @@ component GameRow inherits Rectangle {
         spacing: 6px;
         HorizontalLayout {
             spacing: 8px;
+            if game.game > 0: VerticalLayout {
+                alignment: center;
+                GameIcon { kind: game.game; size: 16px; }
+            }
             if game.favorites: VerticalLayout {
                 alignment: center;
                 Image {
@@ -583,7 +679,7 @@ export component AppWindow inherits Window {
 
     in property <bool> recording;
     in property <int> clip-saved; // zählt hoch, wenn ein Clip gespeichert wurde
-    in property <string> status: "Wartet auf League oder CS2";
+    in property <string> status: "Wartet auf ein Spiel";
     in property <string> notice;
     in property <bool> zoomed; // maximiert (eigener Name, maximized ist eingebaut)
 
@@ -593,6 +689,14 @@ export component AppWindow inherits Window {
     in property <[string]> game-facts; // Ergebnis, Uhrzeit, Spielzeit, Anzahl: nebeneinander statt mit Punkten
     in property <string> game-length;
     in property <bool> game-deletable;
+    in property <int> game-kind;          // Spiel des gewählten Eintrags, siehe GameIcon
+    in property <int> recording-game;     // Spiel der laufenden Aufnahme, 0 = keine
+    in property <[int]> present-games;    // Spiele, von denen es Clips gibt: Filter nur, wenn es mehrere sind
+    in-out property <int> game-filter;    // 0 alle
+    callback filter-games(int);
+    in-out property <bool> record-league: true;
+    in-out property <bool> record-cs2: true;
+    in-out property <bool> record-siege: true;
     in property <bool> game-has-log; // log.txt liegt im Spielordner
     in property <bool> is-favorites;  // die Favoriten-Liste ist gewählt
     in property <[GalleryItem]> gallery;
@@ -769,6 +873,10 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 RecDot { live: root.recording; pulse: root.clip-saved; }
                             }
+                            if root.recording-game > 0: VerticalLayout {
+                                alignment: center;
+                                GameIcon { kind: root.recording-game; size: 16px; }
+                            }
                             Text {
                                 text: root.status;
                                 font-size: 13px;
@@ -828,7 +936,7 @@ export component AppWindow inherits Window {
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "Starte ein Spiel in League oder Counter-Strike 2. Kills, Multikills, Aces und Siege landen automatisch hier.";
+                    text: "Starte League of Legends, Counter-Strike 2 oder Rainbow Six Siege. Highlights landen automatisch hier,\nin Siege speicherst du sie mit der Clip-Taste.";
                     font-size: 13px;
                     color: Theme.text-2;
                     horizontal-alignment: center;
@@ -846,6 +954,21 @@ export component AppWindow inherits Window {
                         x: 0;
                         width: 264px;
                         padding: 12px;
+                        spacing: 8px;
+                        if root.present-games.length > 1: HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            FilterChip {
+                                kind: 0;
+                                selected: root.game-filter == 0;
+                                clicked => { root.filter-games(0); }
+                            }
+                            for k in root.present-games: FilterChip {
+                                kind: k;
+                                selected: root.game-filter == k;
+                                clicked => { root.filter-games(k); }
+                            }
+                        }
                         ListView {
                             for game[i] in root.games: VerticalLayout {
                                 padding-bottom: 2px;
@@ -887,6 +1010,10 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             height: 32px;
                             spacing: 16px;
+                            if root.game-kind > 0: VerticalLayout {
+                                alignment: center;
+                                GameIcon { kind: root.game-kind; size: 24px; }
+                            }
                             Text {
                                 text: root.game-title;
                                 font-size: 20px;
@@ -1148,6 +1275,40 @@ export component AppWindow inherits Window {
                                     options: ["Wie Windows", "Hell", "Dunkel"];
                                     selected: root.theme-mode;
                                     changed(i) => { root.theme-mode = i; }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 12px;
+                                SectionTitle { text: "Spiele aufnehmen"; }
+                                for g[i] in [
+                                    { kind: 1, hint: "Highlights automatisch über Riots Live Client API." },
+                                    { kind: 2, hint: "Highlights automatisch über Valves Game State Integration. CS2 einmal neu starten, nachdem Clipr installiert wurde." },
+                                    { kind: 3, hint: "Siege meldet keine Ereignisse: Clipr nimmt im Hintergrund auf, Clips speicherst du mit der Clip-Taste." },
+                                ]: HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        padding-top: 2px;
+                                        GameIcon { kind: g.kind; size: 20px; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text { text: GameIcons.name(g.kind); font-size: 14px; color: Theme.text; }
+                                        Text { text: g.hint; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: start;
+                                        Switch {
+                                            checked: g.kind == 1 ? root.record-league : g.kind == 2 ? root.record-cs2 : root.record-siege;
+                                            toggled => {
+                                                if g.kind == 1 { root.record-league = self.checked; }
+                                                if g.kind == 2 { root.record-cs2 = self.checked; }
+                                                if g.kind == 3 { root.record-siege = self.checked; }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

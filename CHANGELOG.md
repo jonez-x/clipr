@@ -4,6 +4,19 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+### Added
+
+- Rainbow Six Siege: Clipr detects the game, records it in the background and saves a clip when you press the clip key (Alt+F10 by default). Siege has no official interface for game events, so there are no automatic highlights
+- Each game in the list shows which game it was, with the real game icon read from your installed game (or a short label like CS2 or R6 until Clipr has found the game)
+- Filter the game list by game, once you have clips from more than one
+- *Einstellungen → Spiele aufnehmen*: turn recording on or off per game
+
+### Changed
+
+- The status in the title bar names the game being recorded
+
 ## [0.4.1] - 2026-12-08
 
 ### Changed
@@ -94,7 +107,8 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/jonez-x/clipr/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/jonez-x/clipr/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jonez-x/clipr/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jonez-x/clipr/compare/v0.2.0...v0.3.0

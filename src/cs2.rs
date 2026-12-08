@@ -250,6 +250,15 @@ fn config() -> String {
 
 /// cfg-Ordner jeder CS2-Installation in allen Steam-Bibliotheken.
 fn config_dirs() -> Vec<PathBuf> {
+    steam_libraries()
+        .into_iter()
+        .map(|lib| lib.join(r"steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg"))
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
+/// Alle Steam-Bibliotheken: der Steam-Ordner und die aus libraryfolders.vdf.
+pub fn steam_libraries() -> Vec<PathBuf> {
     let Some(steam) = steam_path() else {
         return Vec::new();
     };
@@ -258,10 +267,6 @@ fn config_dirs() -> Vec<PathBuf> {
     let mut libraries = vec![steam];
     libraries.extend(library_paths(&vdf));
     libraries
-        .into_iter()
-        .map(|lib| lib.join(r"steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg"))
-        .filter(|dir| dir.is_dir())
-        .collect()
 }
 
 /// Die `"path"`-Zeilen aus libraryfolders.vdf, z. B. `D:\SteamLibrary`.

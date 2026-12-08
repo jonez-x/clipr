@@ -55,6 +55,14 @@ Highlights come from comparing two consecutive states of your own player:
 
 Warmup does not count. While you are dead CS2 reports the player you spectate; Clipr ignores those values and starts comparing afresh once you are back. A match counts as over when CS2 is back in the main menu or has not reported for 30 seconds. CS2 has no game clock in its state, so the timeline counts from the start of the recording, and the map name takes the place of the champion.
 
+## Rainbow Six Siege
+
+Siege offers no local API or game state integration, and reading its memory would conflict with BattlEye. Clipr only looks for a running `RainbowSix.exe` (or the Vulkan/DX11 variant) with a visible window, records that window like the other games, and ends the match when the process is gone. Clips come from the clip key.
+
+## Games and icons
+
+Each `game.json` stores its game (`lol`, `cs2`, `r6`). Logs from before 0.5.0 have none; they count as CS2 when the title is a CS2 map, otherwise as League. The icons are not shipped with Clipr: at startup it extracts them from the usual install locations (Riot Games folder, Steam libraries, Ubisoft Connect's registry entry) and, when a game is recorded for the first time, from the running game's executable. They are cached as raw RGBA in `%APPDATA%\Clipr\icons`. Without an icon the UI shows a short label.
+
 ## Game log
 
 Each match gets a `game.json` in its folder next to its clips. It holds the champion, the result, the game length and every highlight with its game time, clip file and offset within the clip. The timeline in the UI is built from these files. Clips without a game log, for example from 0.1.0, appear under *Einzelne Clips*.

@@ -1,4 +1,4 @@
-//! Clipr: nimmt League of Legends und Counter-Strike 2 im Hintergrund auf und speichert Highlights automatisch als MP4.
+//! Clipr: nimmt League of Legends, Counter-Strike 2 und Rainbow Six Siege im Hintergrund auf und speichert Highlights automatisch als MP4.
 //!
 //! FFmpeg nimmt Bild (ddagrab + NVENC) in einen 60-s-Ringpuffer aus 2-s-Segmenten auf.
 //! Diese App liefert den Spielsound (WASAPI-Loopback), liest die League Live Client API
@@ -26,6 +26,7 @@ slint::include_modules!();
 
 mod cs2;
 mod discord;
+mod games;
 mod hotkey;
 mod log;
 mod player;
@@ -205,7 +206,7 @@ fn crop_to_monitor(window: Rect, monitor: Rect, output: u32) -> Option<Region> {
     })
 }
 
-/// Fenster des laufenden Spiels: League (nicht der Client) oder Counter-Strike 2.
+/// Fenster des laufenden Spiels: League (nicht der Client), Counter-Strike 2 oder Rainbow Six Siege.
 fn game_window() -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     use windows::core::w;
@@ -214,6 +215,7 @@ fn game_window() -> Option<windows::Win32::Foundation::HWND> {
             .or_else(|_| FindWindowW(None, w!("League of Legends (TM) Client")))
             .or_else(|_| FindWindowW(None, w!("Counter-Strike 2")))
             .ok()
+            .or_else(games::siege_window)
     }
 }
 
@@ -643,7 +645,8 @@ fn concat_line(path: &Path) -> String {
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 struct GameLog {
-    id: String, // Startzeit, z. B. 2026-11-27_21-03-10
+    id: String,   // Startzeit, z. B. 2026-11-27_21-03-10
+    game: String, // lol, cs2, r6 (leer bei Protokollen vor 0.5.0, siehe games::of_log)
     champion: String,
     result: String,
     length: f64, // Spielzeit in Sekunden
@@ -825,9 +828,31 @@ fn game_title(g: &GameLog) -> String {
     match () {
         _ if g.id == FAVORITES => "Favoriten".into(),
         _ if g.id.is_empty() => "Einzelne Clips".into(),
-        _ if g.champion.is_empty() => "League-Spiel".into(),
+        _ if g.champion.is_empty() => games::of_log(&g.game, &g.champion).name().into(),
         _ => g.champion.clone(),
     }
+}
+
+/// Spiel als Nummer für die UI; 0 für Favoriten und einzelne Clips.
+fn game_kind_ui(g: &GameLog) -> i32 {
+    if g.id.is_empty() || g.id == FAVORITES {
+        0
+    } else {
+        games::of_log(&g.game, &g.champion).ui()
+    }
+}
+
+/// Echte Spiel-Icons in die UI, soweit Clipr sie schon gefunden hat; sonst zeigt sie ein Kürzel.
+fn show_game_icons(w: &AppWindow) {
+    let icons = w.global::<GameIcons>();
+    let image = |k| {
+        games::icon(k)
+            .map(slint::Image::from_rgba8)
+            .unwrap_or_default()
+    };
+    icons.set_league(image(games::Kind::League));
+    icons.set_cs2(image(games::Kind::Cs2));
+    icons.set_siege(image(games::Kind::Siege));
 }
 
 /// Startzeit eines Spiels, z. B. `21:03`; leer ohne Spielprotokoll.
@@ -991,6 +1016,11 @@ struct Settings {
     microphone: bool,
     mic_device: String, // Geräte-ID, leer = Standardmikrofon
 
+    // Welche Spiele aufgenommen werden
+    record_league: bool,
+    record_cs2: bool,
+    record_siege: bool,
+
     // Taste für manuellen Clip: 0 aus, 1 Alt+F10, 2 Alt+F9, 3 Strg+Umschalt+S
     hotkey: i32,
     // Ablage der Clips, leer = Videos\Clipr
@@ -1022,6 +1052,9 @@ impl Default for Settings {
             game_audio_only: true,
             microphone: false,
             mic_device: String::new(),
+            record_league: true,
+            record_cs2: true,
+            record_siege: true,
             hotkey: 1,
             clips_dir: String::new(),
             volume: 1.0,
@@ -1515,7 +1548,7 @@ fn plan_highlight(
 }
 
 enum Update {
-    Recording(bool),
+    Recording(Option<games::Kind>), // welches Spiel gerade aufgenommen wird
     Saved(String),
     Error(String),
     Notice(String),
@@ -1595,19 +1628,42 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
         }
     };
 
+    /// Was gerade läuft. Siege meldet keine Ereignisse, dort gibt es nur die Clip-Taste.
+    enum Source {
+        League(Box<Game>),
+        Cs(cs2::State),
+        Siege,
+    }
     loop {
-        let league = agent
-            .get(API)
-            .call()
-            .and_then(|mut r| r.body_mut().read_json::<Game>())
-            .ok();
-        let cs = if league.is_none() {
-            cs2::latest()
-        } else {
-            None
-        };
-        match (&league, &cs) {
-            (Some(_), _) | (_, Some(_)) => {
+        let wanted = load_settings();
+        let source = wanted
+            .record_league
+            .then(|| {
+                agent
+                    .get(API)
+                    .call()
+                    .and_then(|mut r| r.body_mut().read_json::<Game>())
+                    .ok()
+            })
+            .flatten()
+            .map(|g| Source::League(Box::new(g)))
+            .or_else(|| {
+                wanted
+                    .record_cs2
+                    .then(cs2::latest)
+                    .flatten()
+                    .map(Source::Cs)
+            })
+            .or_else(|| {
+                (wanted.record_siege && games::siege_window().is_some()).then_some(Source::Siege)
+            });
+        match &source {
+            Some(src) => {
+                let kind = match src {
+                    Source::League(_) => games::Kind::League,
+                    Source::Cs(_) => games::Kind::Cs2,
+                    Source::Siege => games::Kind::Siege,
+                };
                 misses = 0;
                 // FFmpeg kann mitten im Spiel aussteigen (Vollbildwechsel, Grafiktreiber): neu starten,
                 // sonst nimmt Clipr den Rest des Spiels nichts mehr auf.
@@ -1633,14 +1689,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                     let new_game = log.is_none();
                     if new_game && !start_failed {
                         log::start_game();
-                        log::line(format!(
-                            "Spiel erkannt: {}",
-                            if league.is_some() {
-                                "League of Legends"
-                            } else {
-                                "Counter-Strike 2"
-                            }
-                        ));
+                        log::line(format!("Spiel erkannt: {}", kind.name()));
                     }
                     match start_recorder(&buffer, &load_settings()) {
                         Ok(child) => {
@@ -1653,9 +1702,13 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                                 started = Instant::now();
                                 log = Some(GameLog {
                                     id: local_timestamp(),
+                                    game: kind.id().into(),
                                     ..Default::default()
                                 });
-                                notify(Update::Recording(true));
+                                if let Some(pid) = game_pid() {
+                                    games::remember_icon(kind, pid); // echtes Spiel-Icon für die Liste
+                                }
+                                notify(Update::Recording(Some(kind)));
                             }
                         }
                         Err(e) => {
@@ -1671,9 +1724,9 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                         }
                     }
                 }
-                // Beide Spiele auf dasselbe bringen: Spielzeit, Titel, Ergebnis, neue Highlights.
-                let (time, title, result, found) = match (&league, &cs) {
-                    (Some(game), _) => (
+                // Alle Spiele auf dasselbe bringen: Spielzeit, Titel, Ergebnis, neue Highlights.
+                let (time, title, result, found) = match src {
+                    Source::League(game) => (
                         game.game_data.game_time,
                         my_champion(game),
                         game.events
@@ -1689,7 +1742,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                             }),
                         watcher.poll(game),
                     ),
-                    (_, Some(state)) => (
+                    Source::Cs(state) => (
                         started.elapsed().as_secs_f64(),
                         cs2::map_title(state),
                         cs2::result(state),
@@ -1699,7 +1752,12 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                             .map(|label| (Duration::ZERO, label))
                             .collect(),
                     ),
-                    _ => unreachable!(),
+                    Source::Siege => (
+                        started.elapsed().as_secs_f64(),
+                        String::new(),
+                        None,
+                        Vec::new(),
+                    ),
                 };
                 clock = Some((time, SystemTime::now()));
                 if let Some(log) = log.as_mut() {
@@ -1734,11 +1792,11 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
             }
             // Ein Ruckler oder eine langsame Antwort ist noch kein Spielende: sonst ginge der Puffer verloren
             // und das Spiel zerfiele in zwei Einträge.
-            _ if {
+            None if {
                 misses = misses.saturating_add(1);
                 misses < GAME_OVER_AFTER
             } => {}
-            _ => {
+            None => {
                 clock = None;
                 if let Some(mut child) = recorder.take() {
                     log::line("Spiel vorbei");
@@ -1753,7 +1811,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                         _ => log::line("Keine Clips in diesem Spiel"),
                     }
                     log::end_game();
-                    notify(Update::Recording(false));
+                    notify(Update::Recording(None));
                 }
             }
         }
@@ -1829,8 +1887,19 @@ impl App {
     /// Spiele neu einlesen und die Auswahl möglichst behalten.
     fn reload(self: &Rc<Self>) {
         let favorites = load_favorites(&clips_dir());
-        let games = load_games(&clips_dir(), &favorites);
+        let mut games = load_games(&clips_dir(), &favorites);
         let w = self.window();
+        // Filter nach Spiel; Favoriten und einzelne Clips bleiben immer sichtbar.
+        let mut present: Vec<i32> = games.iter().map(game_kind_ui).filter(|k| *k > 0).collect();
+        present.sort();
+        present.dedup();
+        let filter = w.get_game_filter();
+        if !present.contains(&filter) {
+            w.set_game_filter(0);
+        }
+        let filter = w.get_game_filter();
+        games.retain(|g| filter == 0 || game_kind_ui(g) == 0 || game_kind_ui(g) == filter);
+        w.set_present_games(Rc::new(slint::VecModel::from(present)).into());
         let now = SystemTime::now();
         let (today, yesterday) = (
             local_date(now),
@@ -1857,6 +1926,7 @@ impl App {
                     .map(|e| event_kind(&e.label))
                     .collect();
                 GameItem {
+                    game: game_kind_ui(g),
                     title: game_title(g).into(),
                     result: g.result.clone().into(),
                     time: game_time(g).into(),
@@ -1888,6 +1958,7 @@ impl App {
         };
         w.set_selected_game(index);
         w.set_game_title(game_title(game).into());
+        w.set_game_kind(game_kind_ui(game));
         w.set_game_facts(
             Rc::new(slint::VecModel::from(
                 game_facts(game)
@@ -2218,6 +2289,9 @@ impl App {
         w.set_pre_roll(s.pre_roll as i32);
         w.set_post_roll(s.post_roll as i32);
         w.set_hotkey(s.hotkey);
+        w.set_record_league(s.record_league);
+        w.set_record_cs2(s.record_cs2);
+        w.set_record_siege(s.record_siege);
         // Aufnahme
         w.set_encoder(s.encoder);
         w.set_gpu_name(gpu_vendor().map_or("nicht erkannt", Vendor::name).into());
@@ -2294,6 +2368,9 @@ impl App {
                 _ => String::new(),
             },
             hotkey: w.get_hotkey(),
+            record_league: w.get_record_league(),
+            record_cs2: w.get_record_cs2(),
+            record_siege: w.get_record_siege(),
             // Standardordner nicht fest eintragen, damit er mit dem Benutzerprofil wandert
             clips_dir: if Path::new(&folder) == default_clips_dir() {
                 String::new()
@@ -2459,6 +2536,18 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     enforce_limit(&clips_dir()); // Limit kann seit dem letzten Start gesenkt oder überschritten worden sein
     app.reload();
+    show_game_icons(&window);
+    let weak = window.as_weak();
+    thread::spawn(move || {
+        if games::find_icons() {
+            let _ = weak.upgrade_in_event_loop(|w| show_game_icons(&w));
+        }
+    });
+    let a = app.clone();
+    window.on_filter_games(move |kind| {
+        a.window().set_game_filter(kind);
+        a.reload();
+    });
 
     let a = app.clone();
     window.on_select_game(move |i| a.select_game(i, true));
@@ -2622,16 +2711,17 @@ fn main() -> Result<(), slint::PlatformError> {
             move |update| {
                 let tray_weak = tray_weak.clone();
                 let _ = weak.upgrade_in_event_loop(move |w| match update {
-                    Update::Recording(on) => {
+                    Update::Recording(kind) => {
+                        let on = kind.is_some();
                         w.set_recording(on);
+                        w.set_recording_game(kind.map_or(0, games::Kind::ui));
                         w.set_status(
-                            if on {
-                                "Aufnahme läuft"
-                            } else {
-                                "Wartet auf League oder CS2"
-                            }
+                            kind.map_or("Wartet auf ein Spiel".into(), |k| {
+                                format!("Nimmt {} auf", k.name())
+                            })
                             .into(),
                         );
+                        show_game_icons(&w); // bei der ersten Aufnahme eines Spiels kommt sein Icon dazu
                         if let Some(t) = tray_weak.upgrade() {
                             t.set_recording(on);
                         }
@@ -3194,7 +3284,7 @@ mod tests {
             length: 1930.0,
             ..Default::default()
         };
-        assert_eq!(game_title(&g), "League-Spiel");
+        assert_eq!(game_title(&g), "League of Legends");
         assert_eq!(
             game_facts(&g),
             ["21:03", "32:10 Spielzeit", "0 Highlights"],
