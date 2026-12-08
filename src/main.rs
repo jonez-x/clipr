@@ -1517,6 +1517,29 @@ fn local_timestamp() -> String {
     )
 }
 
+/// Sekunden einer Startzeit wie `2026-11-27_21-03-10` (Ortszeit, nur für Abstände).
+fn stamp_secs(id: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| id.get(r)?.parse::<i64>().ok();
+    let days = tft::days_from_civil(n(0..4)?, n(5..7)?, n(8..10)?);
+    Some(((days * 24 + n(11..13)?) * 60 + n(14..16)?) * 60 + n(17..19)?)
+}
+
+/// Das letzte Spiel, falls das gerade erkannte dasselbe ist: Clipr wurde neu gestartet, oder die Live Client
+/// API hat länger nicht geantwortet (Reconnect, Absturz). Dann geht es im selben Eintrag weiter statt in einem neuen.
+/// Sicher daran zu erkennen: gleicher Champion, noch kein Ergebnis, und die Spielzeit passt zur Startzeit.
+fn torn_game(clips: &Path, new: &GameLog, game_time: f64) -> Option<GameLog> {
+    let last = load_games(clips, &HashSet::new())
+        .into_iter()
+        .find(|g| !g.folder.is_empty())?; // neuestes Spiel mit eigenem Ordner
+    let since_start = stamp_secs(&new.id)? - stamp_secs(&last.id)?;
+    let same = games::of_log(&last.game, &last.champion) == games::Kind::League
+        && last.champion == new.champion
+        && last.result.is_empty()
+        && game_time >= last.length
+        && (since_start as f64 - game_time).abs() < 5.0 * 60.0; // Ladebildschirm, Pausen
+    same.then_some(last)
+}
+
 struct Pending {
     start: SystemTime,
     first: Instant,
@@ -1784,6 +1807,12 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                     log.length = time;
                     if log.champion.is_empty() {
                         log.champion = title;
+                        if kind == games::Kind::League
+                            && let Some(prev) = torn_game(&clips_dir(), log, time)
+                        {
+                            log::line(format!("Setze das abgerissene Spiel von {} fort", prev.id));
+                            *log = prev;
+                        }
                     }
                     if let Some(result) = result {
                         log.result = result.into();
@@ -2180,7 +2209,9 @@ impl App {
         let on_frame = move |img: slint::Image, pos: f64| {
             if let Some(w) = weak.upgrade() {
                 w.set_frame(img);
-                w.set_position(pos as f32);
+                if !w.get_scrubbing() {
+                    w.set_position(pos as f32); // sonst springt der gezogene Regler zurück
+                }
             }
         };
         let weak = self.window.clone();
@@ -3083,6 +3114,41 @@ mod tests {
         );
         // Limit kleiner als alles: der neueste Clip bleibt trotzdem
         assert_eq!(over_limit(&clips, &none, 0), ["a.mp4", "b.mp4", "c.mp4"]);
+    }
+
+    #[test]
+    fn continues_a_torn_league_game() {
+        let clips = std::env::temp_dir().join("clipr-torn-test");
+        let _ = fs::remove_dir_all(&clips);
+        let old = GameLog {
+            id: "2026-12-08_17-56-47".into(),
+            game: "lol".into(),
+            champion: "Dr. Mundo".into(),
+            length: 11.0 * 60.0,
+            events: vec![LoggedEvent {
+                game_time: 300.0,
+                label: "Kill".into(),
+                clip: "a/k.mp4".into(),
+                offset: 1.0,
+            }],
+            folder: "a".into(),
+            ..Default::default()
+        };
+        fs::create_dir_all(clips.join("a")).unwrap();
+        fs::write(clips.join("a/k.mp4"), b"").unwrap();
+        write_log(&clips, &old);
+        let new = |id: &str, champion: &str| GameLog {
+            id: id.into(),
+            champion: champion.into(),
+            ..Default::default()
+        };
+        // 13 Minuten nach dem Start, Spielzeit 12:40: dasselbe Spiel
+        let torn = torn_game(&clips, &new("2026-12-08_18-09-47", "Dr. Mundo"), 760.0);
+        assert_eq!(torn.map(|g| g.folder), Some("a".into()));
+        // anderer Champion, oder ein neues Spiel kurz nach dem alten (Spielzeit passt nicht zum Abstand)
+        assert!(torn_game(&clips, &new("2026-12-08_18-09-47", "Sion"), 760.0).is_none());
+        assert!(torn_game(&clips, &new("2026-12-08_18-40-00", "Dr. Mundo"), 700.0).is_none());
+        let _ = fs::remove_dir_all(&clips);
     }
 
     #[test]

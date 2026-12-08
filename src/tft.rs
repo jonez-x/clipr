@@ -103,14 +103,18 @@ fn timestamp(line: &str) -> Option<SystemTime> {
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
     let (y, mo, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     let (h, mi, se, ms) = (n(11..13)?, n(14..16)?, n(17..19)?, n(20..23)?);
-    // Tage seit 1970 (Howard Hinnant, days_from_civil)
+    let days = days_from_civil(y, mo, d);
+    let ms = ((days * 24 + h) * 60 + mi) * 60_000 + se * 1000 + ms;
+    Some(UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).ok()?))
+}
+
+/// Tage seit dem 1.1.1970 (Howard Hinnant, days_from_civil).
+pub fn days_from_civil(y: i64, mo: i64, d: i64) -> i64 {
     let y = if mo <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
-    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
-    let ms = ((days * 24 + h) * 60 + mi) * 60_000 + se * 1000 + ms;
-    Some(UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).ok()?))
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
 /// Eigene Platzierung aus der Endstatistik; in Double Up die des Teams.

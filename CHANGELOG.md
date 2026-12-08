@@ -4,6 +4,13 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
+### Fixed
+
+- Dragging the slider in the player no longer jumps back while the clip is playing
+- A League match is no longer split into two entries when the game reconnects or Clipr restarts mid-match. Clipr continues the match it was recording (same champion, no result yet, game time matching the start)
+
 ## [0.6.0] - 2026-12-08
 
 ### Added
@@ -115,7 +122,8 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/jonez-x/clipr/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jonez-x/clipr/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jonez-x/clipr/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/jonez-x/clipr/compare/v0.4.0...v0.4.1

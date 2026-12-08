@@ -757,6 +757,7 @@ export component AppWindow inherits Window {
     callback save-view(); // Lautstärke und Seitenleiste merken
     in property <bool> playing;
     in-out property <float> position;
+    in-out property <bool> scrubbing;   // Regler wird gezogen: Wiedergabe setzt die Position nicht zurück
     in property <float> duration;
     in property <[float]> clip-marks; // Highlights im Clip, 0…1
     out property <length> screen-width; // Player-Fläche, damit FFmpeg genau in dieser Größe dekodiert
@@ -1154,7 +1155,8 @@ export component AppWindow inherits Window {
                                     maximum: max(root.duration, 0.1);
                                     value <=> root.position;
                                     enabled: root.has-event;
-                                    released(v) => { root.seek(v); keys.focus(); }
+                                    changed(v) => { root.scrubbing = true; }
+                                    released(v) => { root.scrubbing = false; root.seek(v); keys.focus(); }
                                 }
                                 // Highlight-Momente im Clip
                                 for m in root.clip-marks: Rectangle {
