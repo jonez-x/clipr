@@ -196,6 +196,36 @@ pub fn find_icons() -> bool {
     found
 }
 
+/// Spiel in einem vom Nutzer gewählten Ordner suchen und sein Icon übernehmen; so gilt es als installiert.
+pub fn locate(kind: Kind, dir: &Path) -> bool {
+    let names: &[&str] = match kind {
+        Kind::League => &["LeagueClient.exe", "League of Legends.exe"],
+        Kind::Tft => &["TFTClient.exe", "TFTClient-Win64-Shipping.exe"],
+        Kind::Cs2 => &["cs2.exe"],
+        Kind::Siege => &SIEGE_EXES,
+    };
+    find_file(dir, names, 5, &mut 5000).is_some_and(|exe| save_icon(kind, &exe))
+}
+
+/// Sucht eine der Dateien bis `depth` Ordner tief; `budget` begrenzt die Ordner, falls jemand C:\ wählt.
+fn find_file(dir: &Path, names: &[&str], depth: u32, budget: &mut u32) -> Option<PathBuf> {
+    *budget = budget.checked_sub(1)?;
+    let mut subdirs = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if names.iter().any(|n| name.eq_ignore_ascii_case(n)) && path.is_file() {
+            return Some(path);
+        }
+        if depth > 0 && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            subdirs.push(path);
+        }
+    }
+    subdirs
+        .iter()
+        .find_map(|d| find_file(d, names, depth - 1, budget))
+}
+
 /// Icon aus der laufenden Spieldatei übernehmen (bei Aufnahmebeginn, falls noch keins da ist).
 pub fn remember_icon(kind: Kind, pid: u32) -> bool {
     !icon_cache(kind).exists() && exe_of(pid).is_some_and(|exe| save_icon(kind, &exe))
@@ -401,6 +431,18 @@ mod tests {
                 icon(kind).map(|i| (i.width(), i.height()))
             );
         }
+    }
+
+    #[test]
+    fn finds_the_game_file_in_subfolders() {
+        let root = std::env::temp_dir().join("clipr-locate-test");
+        let deep = root.join(r"game\bin\win64");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("CS2.exe"), b"").unwrap();
+        let found = find_file(&root, &["cs2.exe"], 5, &mut 100);
+        assert_eq!(found, Some(deep.join("CS2.exe")));
+        assert!(find_file(&root, &["cs2.exe"], 1, &mut 100).is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

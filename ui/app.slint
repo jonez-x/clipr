@@ -83,6 +83,15 @@ export global GameIcons {
     public pure function short(kind: int) -> string {
         kind == 1 ? "LoL" : kind == 2 ? "CS2" : kind == 3 ? "R6" : kind == 4 ? "TFT" : ""
     }
+    public pure function tab(kind: int) -> string {
+        kind == 1 ? "League" : kind == 2 ? "CS2" : kind == 3 ? "Siege" : kind == 4 ? "TFT" : "Hinzufügen"
+    }
+    public pure function hint(kind: int) -> string {
+        kind == 1 ? "Highlights automatisch über Riots Live Client API."
+        : kind == 2 ? "Highlights automatisch über Valves Game State Integration. CS2 einmal neu starten, nachdem Clipr installiert wurde."
+        : kind == 3 ? "Siege meldet keine Ereignisse: Clipr nimmt im Hintergrund auf, Clips speicherst du mit der Clip-Taste."
+        : "Highlights aus dem Log, das TFT selbst schreibt."
+    }
     public pure function name(kind: int) -> string {
         kind == 1 ? "League of Legends" : kind == 2 ? "Counter-Strike 2" : kind == 3 ? "Rainbow Six Siege" : kind == 4 ? "Teamfight Tactics" : ""
     }
@@ -315,6 +324,47 @@ component Choice inherits Rectangle {
             selected: i == root.selected;
             clicked => { root.changed(i); }
         }
+    }
+}
+
+// Tab eines Spiels in den Einstellungen, mit seinem Icon; Art 0 ist „Hinzufügen“.
+component GameTab inherits Rectangle {
+    in property <int> kind;
+    in property <bool> selected;
+    callback clicked();
+    height: 36px;
+    border-radius: 8px;
+    background: selected ? Theme.raised : touch.has-hover ? Theme.card : transparent;
+    border-width: selected ? 1px : 0;
+    border-color: Theme.hairline;
+    animate background { duration: Theme.quick; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    accessible-role: tab;
+    accessible-label: GameIcons.tab(kind);
+    accessible-checked: selected;
+    accessible-action-default => { clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 8px;
+        if root.kind > 0: Image {
+            source: GameIcons.image(root.kind);
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            image-fit: contain;
+        }
+        if root.kind == 0: Text { text: "+"; font-size: 16px; color: Theme.text-2; vertical-alignment: center; }
+        Text {
+            text: GameIcons.tab(root.kind);
+            font-size: 13px;
+            font-weight: root.selected ? 500 : 400;
+            color: root.selected ? Theme.text : Theme.text-2;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -730,6 +780,12 @@ export component AppWindow inherits Window {
     in-out property <bool> clip-assists;
     in-out property <bool> clip-deaths;
     in-out property <bool> clip-rounds;
+    in-out property <bool> clip-three-stars;
+    in-out property <int> settings-game: 1; // Spiel, dessen Highlights gerade gezeigt werden (wie GameIcons)
+    callback pick-settings-game(int);
+    in property <[int]> found-games;   // installierte Spiele (GameIcons-Nummern), als Tabs
+    in property <[int]> missing-games; // nicht gefundene, unter „Hinzufügen“
+    callback locate-game(int);         // Ordner wählen und dort das Spiel suchen
     in-out property <int> pre-roll: 15;
     in-out property <int> post-roll: 5;
     in-out property <int> hotkey; // 0 aus, 1 Alt+F10, 2 Alt+F9, 3 Strg+Umschalt+S
@@ -1274,6 +1330,94 @@ export component AppWindow inherits Window {
                             spacing: 24px;
 
                             VerticalLayout {
+                                spacing: 16px;
+                                SectionTitle { text: "Spiele"; }
+                                // Nur gefundene Spiele als Tab, die übrigen lassen sich unter „Hinzufügen“ per Ordner suchen.
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for k in root.found-games: GameTab {
+                                        kind: k;
+                                        selected: root.settings-game == k;
+                                        clicked => { root.pick-settings-game(k); }
+                                    }
+                                    if root.missing-games.length > 0: GameTab {
+                                        kind: 0;
+                                        selected: root.settings-game == 0;
+                                        clicked => { root.pick-settings-game(0); }
+                                    }
+                                }
+                                if root.settings-game > 0: HorizontalLayout {
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text { text: "Aufnehmen"; font-size: 14px; color: Theme.text; }
+                                        Text { text: GameIcons.hint(root.settings-game); font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: start;
+                                        Switch {
+                                            checked: root.settings-game == 1 ? root.record-league : root.settings-game == 2 ? root.record-cs2 : root.settings-game == 3 ? root.record-siege : root.record-tft;
+                                            toggled => {
+                                                if root.settings-game == 1 { root.record-league = self.checked; }
+                                                if root.settings-game == 2 { root.record-cs2 = self.checked; }
+                                                if root.settings-game == 3 { root.record-siege = self.checked; }
+                                                if root.settings-game == 4 { root.record-tft = self.checked; }
+                                            }
+                                        }
+                                    }
+                                }
+                                if root.settings-game > 0 && root.settings-game != 3: Text { text: "Clips bei"; font-size: 14px; color: Theme.text; }
+                                if root.settings-game == 1 || root.settings-game == 2: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Chip { text: "Kills"; on <=> root.clip-kills; }
+                                    Chip { text: "Multikills"; on <=> root.clip-multikills; }
+                                    Chip { text: "Ace"; on <=> root.clip-aces; }
+                                    if root.settings-game == 1: Chip { text: "Drache, Baron, Herold"; on <=> root.clip-objectives; }
+                                }
+                                if root.settings-game == 1 || root.settings-game == 2: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Chip { text: "Sieg"; on <=> root.clip-victory; }
+                                    Chip { text: "Assists"; on <=> root.clip-assists; }
+                                    Chip { text: "Tode"; on <=> root.clip-deaths; }
+                                }
+                                if root.settings-game == 4: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Chip { text: "3 Sterne"; on <=> root.clip-three-stars; }
+                                    Chip { text: "Platz 1"; on <=> root.clip-victory; }
+                                    Chip { text: "Gewonnene Kämpfe"; on <=> root.clip-rounds; }
+                                }
+                                if root.settings-game == 0: Text {
+                                    text: "Diese Spiele hat Clipr nicht gefunden. Wähle den Ordner, in dem eins installiert ist.";
+                                    font-size: 13px;
+                                    color: Theme.text-2;
+                                    wrap: word-wrap;
+                                }
+                                if root.settings-game == 0: VerticalLayout {
+                                    spacing: 8px;
+                                    for k in root.missing-games: HorizontalLayout {
+                                        spacing: 12px;
+                                        Text { text: GameIcons.name(k); font-size: 14px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        TextButton { text: "Ordner wählen"; clicked => { root.locate-game(k); } }
+                                    }
+                                }
+                                if root.settings-game > 0: FieldRow {
+                                    label: "Davor";
+                                    SpinBox { width: 120px; minimum: 5; maximum: 30; value <=> root.pre-roll; }
+                                    Text { text: "Sekunden"; font-size: 14px; color: Theme.text-2; vertical-alignment: center; }
+                                }
+                                if root.settings-game > 0: FieldRow {
+                                    label: "Danach";
+                                    SpinBox { width: 120px; minimum: 2; maximum: 15; value <=> root.post-roll; }
+                                    Text { text: "Sekunden"; font-size: 14px; color: Theme.text-2; vertical-alignment: center; }
+                                }
+                            }
+
+                            VerticalLayout {
                                 spacing: 12px;
                                 SectionTitle { text: "Darstellung"; }
                                 Choice {
@@ -1285,84 +1429,9 @@ export component AppWindow inherits Window {
 
                             VerticalLayout {
                                 spacing: 12px;
-                                SectionTitle { text: "Spiele aufnehmen"; }
-                                for g[i] in [
-                                    { kind: 1, hint: "Highlights automatisch über Riots Live Client API." },
-                                    { kind: 2, hint: "Highlights automatisch über Valves Game State Integration. CS2 einmal neu starten, nachdem Clipr installiert wurde." },
-                                    { kind: 3, hint: "Siege meldet keine Ereignisse: Clipr nimmt im Hintergrund auf, Clips speicherst du mit der Clip-Taste." },
-                                    { kind: 4, hint: "Highlights aus dem Log, das TFT selbst schreibt: 3 Sterne, Platz 1 und auf Wunsch gewonnene Kämpfe." },
-                                ]: HorizontalLayout {
-                                    // Installiert heißt: Clipr hat die Spieldatei gefunden und ihr Icon gelesen.
-                                    property <bool> found: GameIcons.image(g.kind).width > 0;
-                                    spacing: 12px;
-                                    VerticalLayout {
-                                        alignment: start;
-                                        padding-top: 2px;
-                                        width: 20px;
-                                        if found: GameIcon { kind: g.kind; size: 20px; }
-                                    }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 2px;
-                                        Text {
-                                            text: found ? GameIcons.name(g.kind) : GameIcons.name(g.kind) + " · nicht gefunden";
-                                            font-size: 14px;
-                                            color: found ? Theme.text : Theme.muted;
-                                        }
-                                        Text { text: g.hint; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
-                                    }
-                                    VerticalLayout {
-                                        alignment: start;
-                                        Switch {
-                                            checked: g.kind == 1 ? root.record-league : g.kind == 2 ? root.record-cs2 : g.kind == 3 ? root.record-siege : root.record-tft;
-                                            toggled => {
-                                                if g.kind == 1 { root.record-league = self.checked; }
-                                                if g.kind == 2 { root.record-cs2 = self.checked; }
-                                                if g.kind == 3 { root.record-siege = self.checked; }
-                                                if g.kind == 4 { root.record-tft = self.checked; }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            VerticalLayout {
-                                spacing: 12px;
-                                SectionTitle { text: "Clips bei"; }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Chip { text: "Kills"; on <=> root.clip-kills; }
-                                    Chip { text: "Multikills"; on <=> root.clip-multikills; }
-                                    Chip { text: "Ace"; on <=> root.clip-aces; }
-                                    Chip { text: "Drache, Baron, Herold"; on <=> root.clip-objectives; }
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Chip { text: "Sieg"; on <=> root.clip-victory; }
-                                    Chip { text: "Assists"; on <=> root.clip-assists; }
-                                    Chip { text: "Tode"; on <=> root.clip-deaths; }
-                                    Chip { text: "Runden (TFT)"; on <=> root.clip-rounds; }
-                                }
-                            }
-
-                            VerticalLayout {
-                                spacing: 12px;
-                                SectionTitle { text: "Clip-Länge"; }
-                                FieldRow {
-                                    label: "Davor";
-                                    SpinBox { width: 120px; minimum: 5; maximum: 30; value <=> root.pre-roll; }
-                                    Text { text: "Sekunden"; font-size: 14px; color: Theme.text-2; vertical-alignment: center; }
-                                }
-                                FieldRow {
-                                    label: "Danach";
-                                    SpinBox { width: 120px; minimum: 2; maximum: 15; value <=> root.post-roll; }
-                                    Text { text: "Sekunden"; font-size: 14px; color: Theme.text-2; vertical-alignment: center; }
-                                }
+                                SectionTitle { text: "Clip-Taste"; }
                                 VerticalLayout {
                                     spacing: 8px;
-                                    Text { text: "Clip-Taste"; font-size: 14px; color: Theme.text; }
                                     Choice {
                                         options: ["Aus", "Alt+F10", "Alt+F9", "Strg+Umschalt+S"];
                                         selected: root.hotkey;

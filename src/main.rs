@@ -9,8 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
@@ -856,6 +856,18 @@ fn show_game_icons(w: &AppWindow) {
     icons.set_cs2(image(games::Kind::Cs2));
     icons.set_siege(image(games::Kind::Siege));
     icons.set_tft(image(games::Kind::Tft));
+    // Installiert heißt: Clipr hat die Spieldatei gefunden und ihr Icon gelesen.
+    let (found, missing): (Vec<_>, Vec<_>) = games::ALL
+        .into_iter()
+        .partition(|k| games::icon(*k).is_some());
+    let ui = |v: Vec<games::Kind>| -> slint::ModelRc<i32> {
+        Rc::new(slint::VecModel::from(
+            v.into_iter().map(games::Kind::ui).collect::<Vec<_>>(),
+        ))
+        .into()
+    };
+    w.set_found_games(ui(found));
+    w.set_missing_games(ui(missing));
 }
 
 /// Startzeit eines Spiels, z. B. `21:03`; leer ohne Spielprotokoll.
@@ -994,19 +1006,8 @@ struct Settings {
     check_updates: bool,
     theme: i32, // 0 wie Windows, 1 hell, 2 dunkel
 
-    // Welche Highlights einen Clip auslösen
-    clip_kills: bool,
-    clip_multikills: bool,
-    clip_aces: bool,
-    clip_objectives: bool,
-    clip_victory: bool,
-    clip_assists: bool,
-    clip_deaths: bool,
-    clip_rounds: bool, // TFT: gewonnene Kämpfe
-
-    // Clip-Länge in Sekunden vor und nach dem Highlight
-    pre_roll: u32,
-    post_roll: u32,
+    // Highlights und Clip-Länge je Spiel, nach `Kind::id`; fehlt ein Spiel, gelten die Standardwerte
+    games: BTreeMap<String, GameClips>,
 
     // Bild: Encoder 0 automatisch, 1 NVIDIA, 2 AMD, 3 Intel; Auflösung 0 nativ, 1 1080p, 2 720p;
     // Qualität 0 hoch, 1 mittel, 2 niedrig
@@ -1041,16 +1042,7 @@ impl Default for Settings {
             storage_limit_gb: 0.0,
             check_updates: true,
             theme: 0,
-            clip_kills: true,
-            clip_multikills: true,
-            clip_aces: true,
-            clip_objectives: true,
-            clip_victory: true,
-            clip_assists: false,
-            clip_deaths: false,
-            clip_rounds: false,
-            pre_roll: 15,
-            post_roll: 5,
+            games: BTreeMap::new(),
             encoder: 0,
             resolution: 0,
             fps: 60,
@@ -1071,6 +1063,49 @@ impl Default for Settings {
 }
 
 impl Settings {
+    fn clips(&self, kind: games::Kind) -> GameClips {
+        self.games.get(kind.id()).cloned().unwrap_or_default()
+    }
+}
+
+/// Welche Highlights eines Spiels einen Clip auslösen und wie lang er wird. Die Feldnamen sind die der
+/// Einstellungen vor 0.7.0, so lassen sich alte Einstellungen direkt übernehmen.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+struct GameClips {
+    clip_kills: bool,
+    clip_multikills: bool,
+    clip_aces: bool,
+    clip_objectives: bool,
+    clip_victory: bool,
+    clip_assists: bool,
+    clip_deaths: bool,
+    clip_rounds: bool,      // TFT: gewonnene Kämpfe
+    clip_three_stars: bool, // TFT
+    // Sekunden vor und nach dem Highlight
+    pre_roll: u32,
+    post_roll: u32,
+}
+
+impl Default for GameClips {
+    fn default() -> Self {
+        GameClips {
+            clip_kills: true,
+            clip_multikills: true,
+            clip_aces: true,
+            clip_objectives: true,
+            clip_victory: true,
+            clip_assists: false,
+            clip_deaths: false,
+            clip_rounds: false,
+            clip_three_stars: true,
+            pre_roll: 15,
+            post_roll: 5,
+        }
+    }
+}
+
+impl GameClips {
     /// Soll dieses Highlight einen Clip auslösen? Manuelle Clips immer.
     fn wants(&self, label: &str) -> bool {
         match label {
@@ -1082,6 +1117,7 @@ impl Settings {
             "Assist" => self.clip_assists,
             "Tod" => self.clip_deaths,
             "Runde" => self.clip_rounds,
+            "3 Sterne" => self.clip_three_stars,
             _ => true,
         }
     }
@@ -1325,6 +1361,20 @@ fn windows_prefers_dark() -> bool {
     found.is_err() || light == 0
 }
 
+fn show_game_clips(w: &AppWindow, c: &GameClips) {
+    w.set_clip_kills(c.clip_kills);
+    w.set_clip_multikills(c.clip_multikills);
+    w.set_clip_aces(c.clip_aces);
+    w.set_clip_objectives(c.clip_objectives);
+    w.set_clip_victory(c.clip_victory);
+    w.set_clip_assists(c.clip_assists);
+    w.set_clip_deaths(c.clip_deaths);
+    w.set_clip_rounds(c.clip_rounds);
+    w.set_clip_three_stars(c.clip_three_stars);
+    w.set_pre_roll(c.pre_roll as i32);
+    w.set_post_roll(c.post_roll as i32);
+}
+
 fn settings_path() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
         .join("Clipr")
@@ -1334,8 +1384,22 @@ fn settings_path() -> PathBuf {
 fn load_settings() -> Settings {
     fs::read(settings_path())
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|b| parse_settings(&b))
         .unwrap_or_default()
+}
+
+/// Einstellungen vor 0.7.0 galten für alle Spiele: dann bekommt jedes Spiel diese Werte.
+fn parse_settings(bytes: &[u8]) -> Option<Settings> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let mut s: Settings = serde_json::from_value(json.clone()).ok()?;
+    if s.games.is_empty() {
+        let old: GameClips = serde_json::from_value(json).unwrap_or_default();
+        s.games = games::ALL
+            .iter()
+            .map(|k| (k.id().to_string(), old.clone()))
+            .collect();
+    }
+    Some(s)
 }
 
 fn save_settings(s: &Settings) {
@@ -1818,7 +1882,7 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                         log.result = result.into();
                     }
                 }
-                let settings = load_settings();
+                let settings = load_settings().clips(kind);
                 for (ago, label) in found {
                     if !settings.wants(&label) {
                         log::line(format!("Highlight {label}: in den Einstellungen aus"));
@@ -1870,7 +1934,10 @@ fn record_loop(notify: impl Fn(Update), hotkeys: std::sync::mpsc::Receiver<Syste
                     let game_time = time
                         + at.duration_since(when)
                             .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64());
-                    let roll = load_settings().roll();
+                    let kind = log
+                        .as_ref()
+                        .map_or(games::Kind::League, |l| games::of_log(&l.game, &l.champion));
+                    let roll = load_settings().clips(kind).roll();
                     let label = "Clip".to_string();
                     log::line("Clip-Taste gedrückt");
                     if let Some(done) =
@@ -1916,6 +1983,7 @@ fn thumbnail_cache(clip: &str) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pi
 #[derive(Default)]
 struct State {
     games: Vec<GameLog>,
+    game_clips: BTreeMap<String, GameClips>, // Kopie, solange die Einstellungen offen sind
     clip: Option<(PathBuf, player::ClipInfo)>,
     playback: Option<player::Playback>,
 }
@@ -2329,17 +2397,16 @@ impl App {
         let s = load_settings();
         w.set_theme_mode(s.theme);
         w.set_update_status("".into());
-        // Highlights
-        w.set_clip_kills(s.clip_kills);
-        w.set_clip_multikills(s.clip_multikills);
-        w.set_clip_aces(s.clip_aces);
-        w.set_clip_objectives(s.clip_objectives);
-        w.set_clip_victory(s.clip_victory);
-        w.set_clip_assists(s.clip_assists);
-        w.set_clip_deaths(s.clip_deaths);
-        w.set_clip_rounds(s.clip_rounds);
-        w.set_pre_roll(s.pre_roll as i32);
-        w.set_post_roll(s.post_roll as i32);
+        // Highlights je Spiel: bearbeitet wird eine Kopie, gespeichert erst mit „Speichern“
+        let clips = games::ALL
+            .iter()
+            .map(|k| (k.id().to_string(), s.clips(*k)))
+            .collect();
+        self.state.borrow_mut().game_clips = clips;
+        // Erst das erste gefundene Spiel zeigen; ohne eins gleich „Hinzufügen“
+        let first = slint::Model::row_data(&w.get_found_games(), 0).unwrap_or(0);
+        w.set_settings_game(0);
+        self.pick_settings_game(first);
         w.set_hotkey(s.hotkey);
         w.set_record_league(s.record_league);
         w.set_record_cs2(s.record_cs2);
@@ -2379,6 +2446,65 @@ impl App {
         w.set_settings_open(true);
     }
 
+    /// Die Highlights des gerade gezeigten Spiels in die Kopie übernehmen.
+    fn keep_game_clips(&self) {
+        let w = self.window();
+        if let Some(kind) = games::ALL
+            .into_iter()
+            .find(|k| k.ui() == w.get_settings_game())
+        {
+            let c = GameClips {
+                clip_kills: w.get_clip_kills(),
+                clip_multikills: w.get_clip_multikills(),
+                clip_aces: w.get_clip_aces(),
+                clip_objectives: w.get_clip_objectives(),
+                clip_victory: w.get_clip_victory(),
+                clip_assists: w.get_clip_assists(),
+                clip_deaths: w.get_clip_deaths(),
+                clip_rounds: w.get_clip_rounds(),
+                clip_three_stars: w.get_clip_three_stars(),
+                pre_roll: w.get_pre_roll().clamp(5, 30) as u32,
+                post_roll: w.get_post_roll().clamp(2, 15) as u32,
+            };
+            self.state
+                .borrow_mut()
+                .game_clips
+                .insert(kind.id().into(), c);
+        }
+    }
+
+    /// In den Einstellungen ein anderes Spiel wählen.
+    /// In den Einstellungen ein anderes Spiel wählen; 0 ist „Spiel hinzufügen“.
+    fn pick_settings_game(&self, ui: i32) {
+        self.keep_game_clips();
+        let w = self.window();
+        w.set_settings_game(ui);
+        if let Some(kind) = games::ALL.into_iter().find(|k| k.ui() == ui) {
+            let c = self.state.borrow().game_clips.get(kind.id()).cloned();
+            show_game_clips(&w, &c.unwrap_or_default());
+        }
+    }
+
+    /// Ein nicht erkanntes Spiel über seinen Ordner hinzufügen.
+    fn locate_game(&self, ui: i32) {
+        let w = self.window();
+        let Some(kind) = games::ALL.into_iter().find(|k| k.ui() == ui) else {
+            return;
+        };
+        let Some(dir) = pick_folder(Path::new("C:\\")) else {
+            return;
+        };
+        if games::locate(kind, &dir) {
+            show_game_icons(&w);
+            self.pick_settings_game(ui);
+        } else {
+            show_notice(
+                &w,
+                &format!("{} nicht in diesem Ordner gefunden", kind.name()),
+            );
+        }
+    }
+
     fn choose_folder(&self) {
         let w = self.window();
         if let Some(dir) = pick_folder(Path::new(w.get_clips_folder().as_str())) {
@@ -2398,16 +2524,10 @@ impl App {
             },
             check_updates: w.get_check_updates(),
             theme: w.get_theme_mode(),
-            clip_kills: w.get_clip_kills(),
-            clip_multikills: w.get_clip_multikills(),
-            clip_aces: w.get_clip_aces(),
-            clip_objectives: w.get_clip_objectives(),
-            clip_victory: w.get_clip_victory(),
-            clip_assists: w.get_clip_assists(),
-            clip_deaths: w.get_clip_deaths(),
-            clip_rounds: w.get_clip_rounds(),
-            pre_roll: w.get_pre_roll().clamp(5, 30) as u32,
-            post_roll: w.get_post_roll().clamp(2, 15) as u32,
+            games: {
+                self.keep_game_clips();
+                self.state.borrow().game_clips.clone()
+            },
             encoder: w.get_encoder(),
             resolution: w.get_resolution(),
             fps: if w.get_fps() == 30 { 30 } else { 60 },
@@ -2874,6 +2994,10 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_apply_settings(move || a.apply_settings());
     let a = app.clone();
     window.on_choose_folder(move || a.choose_folder());
+    let a = app.clone();
+    window.on_pick_settings_game(move |ui| a.pick_settings_game(ui));
+    let a = app.clone();
+    window.on_locate_game(move |ui| a.locate_game(ui));
     // Nach Maximieren oder Größerziehen: kurz warten, bis die Größe steht, dann an gleicher Stelle neu dekodieren.
     let weak_app = Rc::downgrade(&app);
     window.on_screen_resized(move || {
@@ -2986,7 +3110,7 @@ mod tests {
         // Tode und Assists sind anfangs aus
         let wanted: Vec<_> = labels
             .iter()
-            .filter(|l| Settings::default().wants(l))
+            .filter(|l| GameClips::default().wants(l))
             .collect();
         assert_eq!(wanted, ["Kill", "Doublekill", "Dragon", "Sieg"]);
     }
@@ -3265,11 +3389,29 @@ mod tests {
     }
 
     #[test]
+    fn takes_old_settings_over_for_every_game() {
+        let old = br#"{"clip_deaths": true, "pre_roll": 20, "fps": 30}"#;
+        let s = parse_settings(old).unwrap();
+        assert_eq!(s.fps, 30);
+        for kind in games::ALL {
+            let c = s.clips(kind);
+            assert!(c.clip_deaths && c.clip_kills);
+            assert_eq!((c.pre_roll, c.post_roll), (20, 5));
+        }
+        // Danach getrennt je Spiel
+        let mut s = s;
+        s.games.get_mut("cs2").unwrap().clip_deaths = false;
+        let s = parse_settings(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(!s.clips(games::Kind::Cs2).wants("Tod"));
+        assert!(s.clips(games::Kind::League).wants("Tod"));
+    }
+
+    #[test]
     fn merges_close_highlights_into_one_clip() {
         let t0 = Instant::now();
         let at = SystemTime::now();
         let mut pending = None;
-        let roll = Settings::default().roll();
+        let roll = GameClips::default().roll();
         assert!(plan_highlight(&mut pending, t0, at, 100.0, "Kill".into(), roll).is_none());
         // 3 s später: Doublekill hängt sich an, der Clip läuft länger
         assert!(

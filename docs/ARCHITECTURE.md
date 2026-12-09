@@ -65,7 +65,7 @@ Since patch 18.6 TFT runs in its own client (`TFTClient-Win64-Shipping.exe`) and
 
 ## Games and icons
 
-Each `game.json` stores its game (`lol`, `cs2`, `r6`, `tft`). Logs from before 0.5.0 have none; they count as CS2 when the title is a CS2 map, otherwise as League. The icons are not shipped with Clipr: at startup it extracts them from the usual install locations (Riot Games folder, Steam libraries, Ubisoft Connect's registry entry) and, when a game is recorded for the first time, from the running game's executable. They are cached as raw RGBA in `%APPDATA%\Clipr\icons`. Without an icon the list shows a short label, and the settings grey the game out as not found.
+Each `game.json` stores its game (`lol`, `cs2`, `r6`, `tft`). Logs from before 0.5.0 have none; they count as CS2 when the title is a CS2 map, otherwise as League. The icons are not shipped with Clipr: at startup it extracts them from the usual install locations (Riot Games folder, Steam libraries, Ubisoft Connect's registry entry) and, when a game is recorded for the first time, from the running game's executable. They are cached as raw RGBA in `%APPDATA%\Clipr\icons`. A game with a cached icon counts as installed and gets its own tab in the settings, with its recording switch, highlights and clip length (stored per game in `settings.json` under `games`). Games without an icon are listed under *Hinzufügen*: the user picks a folder, Clipr searches it up to five levels deep for the game's executable and caches its icon. Without an icon the list shows a short label.
 
 ## Game log
 

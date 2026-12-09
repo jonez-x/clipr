@@ -4,6 +4,14 @@ All notable changes to Clipr are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
+### Changed
+
+- The settings have a tab with its icon for every game Clipr found. Each tab has the recording switch, the highlights and the clip length for that game, e.g. deaths on in League but off in CS2. Existing settings are taken over for every game
+- Games Clipr did not find are no longer shown greyed out. Under *Hinzufügen* you pick the folder a game is installed in, and it gets its own tab
+- TFT 3-star clips can be turned off
+
 ## [0.6.1] - 2026-12-08
 
 ### Fixed
@@ -122,7 +130,8 @@ First public version.
 - Choose where clips are stored
 - Start with Windows can now be switched in the app
 
-[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/jonez-x/clipr/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/jonez-x/clipr/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/jonez-x/clipr/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/jonez-x/clipr/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jonez-x/clipr/compare/v0.4.1...v0.5.0
