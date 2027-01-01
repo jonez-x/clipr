@@ -31,7 +31,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mingw-w64 nasm pkg-config cmake ninja-build
           CROSS=x86_64-w64-mingw32- bash scripts/build-ffmpeg.sh dist/ffmpeg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ffmpeg
           path: dist/ffmpeg
@@ -86,7 +86,7 @@ jobs:
       - name: Upload clipr.exe for signing
         id: unsigned-exe
         if: env.SIGNPATH_API_TOKEN != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned-exe
           path: target/release/clipr.exe
@@ -116,7 +116,7 @@ jobs:
       - name: Upload installer for signing
         id: unsigned-setup
         if: env.SIGNPATH_API_TOKEN != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned-setup
           path: dist/clipr-setup.exe
@@ -142,7 +142,7 @@ jobs:
 
       - name: Attach to the dry run
         if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: clipr-${{ env.VERSION }}-dry-run
           path: |
